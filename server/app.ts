@@ -191,6 +191,120 @@ const DEFAULT_ADMIN_PASSWORD = 'MagedTal@2026';
 const CONFIGURED_ADMIN_PASSWORD = resolveEnvPassword(process.env.ADMIN_PASSWORD);
 const ADMIN_PASSWORD = CONFIGURED_ADMIN_PASSWORD || DEFAULT_ADMIN_PASSWORD;
 const USING_DEFAULT_PASSWORD = !CONFIGURED_ADMIN_PASSWORD;
+const FIREBASE_PROJECT_ID =
+  resolveEnvPassword(process.env.FIREBASE_PROJECT_ID) || 'august-bond-448621-a2';
+const ADMIN_GOOGLE_EMAIL = (
+  resolveEnvPassword(process.env.ADMIN_GOOGLE_EMAIL) || 'mohamedmaged3g@gmail.com'
+).toLowerCase();
+const GOOGLE_X509_CERTS_URL =
+  'https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com';
+
+let cachedGoogleCerts: { certs: Record<string, string>; expiresAt: number } | null = null;
+
+async function getGoogleSecureTokenCerts(): Promise<Record<string, string>> {
+  if (cachedGoogleCerts && Date.now() < cachedGoogleCerts.expiresAt) {
+    return cachedGoogleCerts.certs;
+  }
+  const res = await fetch(GOOGLE_X509_CERTS_URL);
+  if (!res.ok) {
+    throw new Error('تعذر تحميل شهادات التحقق من Google');
+  }
+  const certs = (await res.json()) as Record<string, string>;
+  const cacheControl = res.headers.get('cache-control') || '';
+  const maxAgeMatch = cacheControl.match(/max-age=(\d+)/i);
+  const ttlMs = maxAgeMatch ? Math.max(60, Number(maxAgeMatch[1])) * 1000 : 3600 * 1000;
+  cachedGoogleCerts = { certs, expiresAt: Date.now() + ttlMs };
+  return certs;
+}
+
+async function verifyFirebaseAdminIdToken(
+  idToken: string
+): Promise<{ email: string; uid: string }> {
+  if (!idToken || idToken.length > 8192) {
+    throw new Error('رمز التحقق من Google غير صالح.');
+  }
+  const parts = idToken.split('.');
+  if (parts.length !== 3) {
+    throw new Error('تنسيق رمز التحقق من Google غير صحيح.');
+  }
+  const [headerB64, payloadB64, sigB64] = parts;
+  let header: { alg?: string; kid?: string };
+  try {
+    header = JSON.parse(
+      Buffer.from(headerB64, 'base64url').toString('utf-8')
+    ) as { alg?: string; kid?: string };
+  } catch {
+    throw new Error('تعذر قراءة ترويسة رمز التحقق من Google.');
+  }
+  if (header.alg !== 'RS256' || typeof header.kid !== 'string' || !header.kid) {
+    throw new Error('خوارزمية توقيع رمز Google غير مدعومة.');
+  }
+
+  const certs = await getGoogleSecureTokenCerts();
+  const certPem = Object.prototype.hasOwnProperty.call(certs, header.kid)
+    ? certs[header.kid]
+    : undefined;
+  if (!certPem) {
+    throw new Error('شهادة التوقيع الخاصة برمز Google غير موجودة أو منتهية.');
+  }
+
+  const verified = crypto.verify(
+    'RSA-SHA256',
+    Buffer.from(`${headerB64}.${payloadB64}`),
+    certPem,
+    Buffer.from(sigB64, 'base64url')
+  );
+  if (!verified) {
+    throw new Error('فشل التحقق التشفيري من رمز Google.');
+  }
+
+  let payload: {
+    aud?: string;
+    iss?: string;
+    sub?: string;
+    exp?: number;
+    iat?: number;
+    auth_time?: number;
+    email?: string;
+    email_verified?: boolean;
+  };
+  try {
+    payload = JSON.parse(
+      Buffer.from(payloadB64, 'base64url').toString('utf-8')
+    ) as typeof payload;
+  } catch {
+    throw new Error('تعذر قراءة بيانات رمز التحقق من Google.');
+  }
+
+  const nowSec = Math.floor(Date.now() / 1000);
+  const expectedIss = `https://securetoken.google.com/${FIREBASE_PROJECT_ID}`;
+  if (payload.aud !== FIREBASE_PROJECT_ID || payload.iss !== expectedIss) {
+    throw new Error('رمز Google لا ينتمي لمشروع Firebase الخاص بهذا التطبيق.');
+  }
+  if (!payload.sub || typeof payload.sub !== 'string') {
+    throw new Error('معرّف حساب Google مفقود.');
+  }
+  if (typeof payload.exp !== 'number' || payload.exp <= nowSec) {
+    throw new Error('انتهت صلاحية جلسة Google، يرجى إعادة تسجيل الدخول.');
+  }
+  if (typeof payload.iat !== 'number' || payload.iat > nowSec + 300) {
+    throw new Error('توقيت رمز Google غير صالح.');
+  }
+  if (typeof payload.auth_time === 'number' && payload.auth_time > nowSec + 300) {
+    throw new Error('توقيت مصادقة Google غير صالح.');
+  }
+  if (payload.email_verified !== true || !payload.email) {
+    throw new Error('يجب أن يكون البريد الإلكتروني لحساب Google موثقاً.');
+  }
+  if (payload.email.toLowerCase() !== ADMIN_GOOGLE_EMAIL) {
+    throw new Error(
+      'هذا الحساب غير مخوّل للدخول إلى لوحة الإدارة. يرجى استخدام حساب المدير المسجل.'
+    );
+  }
+
+  return { email: payload.email.toLowerCase(), uid: payload.sub };
+}
+
 const SESSION_SECRET =
   (process.env.SESSION_SECRET || '').trim() ||
   crypto
@@ -717,7 +831,7 @@ export function createApiApp(): Express {
           ? 'كلمة المرور غير صحيحة (يتم التحقق حالياً باستخدام كلمة المرور التي تم تعيينها من لوحة المدير)'
           : passwordSource === 'env'
           ? 'كلمة المرور غير صحيحة (يتم التحقق حالياً باستخدام كلمة المرور المخصصة في متغير ADMIN_PASSWORD)'
-          : 'كلمة المرور غير صحيحة';
+          : 'كلمة المرور غير صحيحة — هذا الخادم يعمل حالياً بكلمة المرور الافتراضية لعدم ضبط متغير ADMIN_PASSWORD عليه بعد. يمكنك الدخول مباشرة بزر «دخول المدير بحساب جوجل» أعلاه.';
       res.status(401).json({
         error: detail,
         usingDefaultPassword: passwordSource === 'default',
@@ -726,6 +840,57 @@ export function createApiApp(): Express {
       return;
     }
 
+    const tokenVersion = store.adminAuth?.tokenVersion ?? 1;
+    const token = signSessionToken(tokenVersion);
+    const isSecure =
+      req.secure || req.headers['x-forwarded-proto'] === 'https';
+
+    res.cookie(SESSION_COOKIE_NAME, token, {
+      httpOnly: true,
+      sameSite: 'lax',
+      secure: isSecure,
+      maxAge: SESSION_TTL_MS,
+      path: '/',
+    });
+
+    res.json({
+      ok: true,
+      token,
+      usingDefaultPassword: passwordSource === 'default',
+      passwordSource,
+      passwordUpdatedAt: store.adminAuth?.updatedAt ?? null,
+      persistentDbConfigured: PERSISTENT_DB_CONFIGURED,
+    });
+  });
+
+  app.post('/api/auth/google-admin', async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, 'login_google', 12, 15 * 60 * 1000)) {
+      res.status(429).json({
+        error: 'تم تجاوز عدد محاولات تسجيل الدخول، يرجى الانتظار 15 دقيقة.',
+      });
+      return;
+    }
+
+    const { idToken } = req.body as { idToken?: string };
+    if (typeof idToken !== 'string' || !idToken.trim()) {
+      res.status(400).json({ error: 'رمز التحقق من Google مطلوب.' });
+      return;
+    }
+
+    try {
+      await verifyFirebaseAdminIdToken(idToken.trim());
+    } catch (err) {
+      res.status(403).json({
+        error:
+          err instanceof Error
+            ? err.message
+            : 'تعذر التحقق من حساب المدير عبر Google.',
+      });
+      return;
+    }
+
+    const store = await loadStore();
+    const passwordSource = getAdminPasswordSource(store);
     const tokenVersion = store.adminAuth?.tokenVersion ?? 1;
     const token = signSessionToken(tokenVersion);
     const isSecure =

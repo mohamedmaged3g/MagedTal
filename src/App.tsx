@@ -394,25 +394,43 @@ export default function App() {
     };
   }, [authStatus?.authenticated, isFirestoreAdminConnected]);
 
+  const formatFirebaseGoogleError = (err: unknown): string | null => {
+    const code =
+      err && typeof err === 'object' && 'code' in err
+        ? String((err as { code?: string }).code)
+        : '';
+    if (
+      code === 'auth/popup-closed-by-user' ||
+      code === 'auth/cancelled-popup-request'
+    ) {
+      return null;
+    }
+    if (code === 'auth/unauthorized-domain') {
+      const host =
+        typeof window !== 'undefined' ? window.location.hostname : 'هذا النطاق';
+      return `النطاق الحالي (${host}) غير مضاف بعد إلى قائمة «النطاقات المصرح بها» (Authorized domains) في إعدادات Firebase Authentication. أضف (${host}) ثم أعد المحاولة.`;
+    }
+    if (code === 'auth/popup-blocked') {
+      return 'المتصفح منع نافذة تسجيل دخول جوجل المنبثقة. يرجى السماح بالنوافذ المنبثقة لهذا الموقع والمحاولة مجدداً.';
+    }
+    if (code === 'auth/operation-not-allowed') {
+      return 'تسجيل الدخول بحساب جوجل غير مفعّل حالياً في إعدادات Firebase Authentication.';
+    }
+    if (code === 'auth/network-request-failed') {
+      return 'تعذر الاتصال بخدمة جوجل بسبب انقطاع الشبكة، يرجى المحاولة مرة أخرى.';
+    }
+    return code
+      ? `تعذر تسجيل الدخول بحساب جوجل حالياً (${code})، حاول مرة أخرى.`
+      : 'تعذر تسجيل الدخول بحساب جوجل حالياً، حاول مرة أخرى.';
+  };
+
   const handleGoogleSignIn = async () => {
     setGoogleAuthLoading(true);
     setGoogleAuthError(null);
     try {
       await signInWithGoogleAccount();
     } catch (err) {
-      const code =
-        err && typeof err === 'object' && 'code' in err
-          ? String((err as { code?: string }).code)
-          : '';
-      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
-        setGoogleAuthError(null);
-      } else if (code === 'auth/popup-blocked') {
-        setGoogleAuthError(
-          'المتصفح منع نافذة تسجيل دخول جوجل المنبثقة. يرجى السماح بالنوافذ المنبثقة لهذا الموقع والمحاولة مجدداً.'
-        );
-      } else {
-        setGoogleAuthError('تعذر تسجيل الدخول بحساب جوجل حالياً، حاول مرة أخرى.');
-      }
+      setGoogleAuthError(formatFirebaseGoogleError(err));
     } finally {
       setGoogleAuthLoading(false);
     }
@@ -832,6 +850,34 @@ export default function App() {
     setLoginModalOpen(true);
   };
 
+  const activateAdminSession = async (data: {
+    token: string;
+    usingDefaultPassword?: boolean;
+    passwordSource?: 'dashboard' | 'env' | 'default';
+    passwordUpdatedAt?: string | null;
+    persistentDbConfigured?: boolean;
+  }) => {
+    try {
+      sessionStorage.setItem(TOKEN_STORAGE_KEY, data.token);
+    } catch {
+      // Cookie fallback remains active
+    }
+    setAuthToken(data.token);
+    setAuthStatus({
+      authenticated: true,
+      usingDefaultPassword: Boolean(data.usingDefaultPassword),
+      passwordSource: data.passwordSource,
+      passwordUpdatedAt: data.passwordUpdatedAt ?? null,
+      persistentDbConfigured: Boolean(data.persistentDbConfigured),
+    });
+    setLoginModalOpen(false);
+    await loadDashboardData(data.token);
+
+    const target = pendingNav || { tab: 'overview' as ActiveTab };
+    setPendingNav(null);
+    enterDashboardDirect(target.tab, target.toolId);
+  };
+
   const handleAdminLogin = async (password: string) => {
     const res = await fetch('/api/auth/login', {
       method: 'POST',
@@ -864,25 +910,58 @@ export default function App() {
       throw new Error(data.error || 'كلمة المرور غير صحيحة');
     }
 
-    try {
-      sessionStorage.setItem(TOKEN_STORAGE_KEY, data.token);
-    } catch {
-      // Cookie fallback remains active
-    }
-    setAuthToken(data.token);
-    setAuthStatus({
-      authenticated: true,
-      usingDefaultPassword: Boolean(data.usingDefaultPassword),
+    await activateAdminSession({
+      token: data.token,
+      usingDefaultPassword: data.usingDefaultPassword,
       passwordSource: data.passwordSource,
-      passwordUpdatedAt: data.passwordUpdatedAt ?? null,
-      persistentDbConfigured: Boolean(data.persistentDbConfigured),
+      passwordUpdatedAt: data.passwordUpdatedAt,
+      persistentDbConfigured: data.persistentDbConfigured,
     });
-    setLoginModalOpen(false);
-    await loadDashboardData(data.token);
+  };
 
-    const target = pendingNav || { tab: 'overview' as ActiveTab };
-    setPendingNav(null);
-    enterDashboardDirect(target.tab, target.toolId);
+  const handleAdminGoogleLogin = async () => {
+    let user = auth.currentUser;
+    if (
+      !user ||
+      !user.emailVerified ||
+      user.email?.toLowerCase() !== BOOTSTRAPPED_ADMIN_EMAIL
+    ) {
+      try {
+        user = await signInWithGoogleAccount();
+      } catch (err) {
+        const msg = formatFirebaseGoogleError(err);
+        if (!msg) return;
+        throw new Error(msg);
+      }
+    }
+
+    const idToken = await user.getIdToken(true);
+    const res = await fetch('/api/auth/google-admin', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ idToken }),
+    });
+    const data = (await res.json()) as {
+      ok?: boolean;
+      token?: string;
+      usingDefaultPassword?: boolean;
+      passwordSource?: 'dashboard' | 'env' | 'default';
+      passwordUpdatedAt?: string | null;
+      persistentDbConfigured?: boolean;
+      error?: string;
+    };
+
+    if (!res.ok || !data.ok || !data.token) {
+      throw new Error(data.error || 'تعذر التحقق من حساب المدير عبر جوجل.');
+    }
+
+    await activateAdminSession({
+      token: data.token,
+      usingDefaultPassword: data.usingDefaultPassword,
+      passwordSource: data.passwordSource,
+      passwordUpdatedAt: data.passwordUpdatedAt,
+      persistentDbConfigured: data.persistentDbConfigured,
+    });
   };
 
   const handleReturnToWebsite = () => {
@@ -926,6 +1005,7 @@ export default function App() {
           trackPrefillCode={trackPrefillCode}
           onConsumeTrackPrefill={() => setTrackPrefillCode(null)}
           onGoogleSignIn={handleGoogleSignIn}
+          onDismissGoogleAuthError={() => setGoogleAuthError(null)}
           onOpenCustomerAccount={() => setAccountModalOpen(true)}
           onToggleTheme={handleToggleTheme}
           onEnterDashboard={handleEnterDashboard}
@@ -955,6 +1035,7 @@ export default function App() {
             }
           }}
           onLogin={handleAdminLogin}
+          onGoogleAdminLogin={handleAdminGoogleLogin}
         />
         <OfflineIndicator />
       </>

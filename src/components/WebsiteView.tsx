@@ -50,6 +50,7 @@ interface WebsiteViewProps {
   trackPrefillCode?: string | null;
   onConsumeTrackPrefill?: () => void;
   onGoogleSignIn?: () => Promise<void>;
+  onDismissGoogleAuthError?: () => void;
   onOpenCustomerAccount?: () => void;
   onToggleTheme: (next: 'light' | 'dark') => void;
   onEnterDashboard: (tab?: ActiveTab, toolId?: ToolId) => void;
@@ -380,6 +381,7 @@ export const WebsiteView: React.FC<WebsiteViewProps> = ({
   trackPrefillCode = null,
   onConsumeTrackPrefill,
   onGoogleSignIn,
+  onDismissGoogleAuthError,
   onOpenCustomerAccount,
   onToggleTheme,
   onEnterDashboard,
@@ -846,6 +848,42 @@ export const WebsiteView: React.FC<WebsiteViewProps> = ({
             </a>
           </div>
         </div>
+
+        {/* Visible Google Auth Error Banner right under Header */}
+        {googleAuthError && (
+          <div className="bg-amber-50 dark:bg-amber-950/90 border-t border-amber-200 dark:border-amber-900 px-4 sm:px-6 py-2.5">
+            <div className="max-w-7xl mx-auto flex flex-wrap items-center justify-between gap-2 text-xs text-amber-950 dark:text-amber-200">
+              <p className="font-medium leading-relaxed flex-1">
+                {googleAuthError}
+              </p>
+              <div className="flex items-center gap-2 shrink-0">
+                {/Authorized domains|النطاقات المصرح بها/i.test(
+                  googleAuthError
+                ) && (
+                  <a
+                    href="https://console.firebase.google.com/project/august-bond-448621-a2/authentication/settings"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1 text-[11px] font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 rounded-md"
+                  >
+                    <span>فتح إعدادات Firebase</span>
+                    <ExternalLink className="w-3 h-3" />
+                  </a>
+                )}
+                {onDismissGoogleAuthError && (
+                  <button
+                    type="button"
+                    onClick={onDismissGoogleAuthError}
+                    aria-label="إغلاق التنبيه"
+                    className="p-1 text-amber-800 dark:text-amber-300 hover:bg-amber-100 dark:hover:bg-amber-900/60 rounded"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Mobile Navigation Drawer */}
         {mobileNavOpen && (
