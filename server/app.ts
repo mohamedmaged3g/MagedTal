@@ -1586,6 +1586,267 @@ export function createApiApp(): Express {
     });
   });
 
+  // Live Meta Business Page Overview & Recent Posts (Admin Protected)
+  app.get('/api/facebook/meta-overview', requireAdmin, async (_req: Request, res: Response) => {
+    const rawAccessToken = resolveFacebookAccessToken();
+    const accessToken = rawAccessToken
+      ? await resolveEffectivePageAccessToken(rawAccessToken)
+      : '';
+
+    if (!accessToken) {
+      res.json({
+        connected: false,
+        pageId: FB_PAGE_ID,
+        page: null,
+        posts: [],
+        error:
+          'لم يتم ضبط رمز الوصول FB_PAGE_ACCESS_TOKEN على الخادم بعد. يمكنك الفتح المباشر لـ Meta Business Suite أدناه.',
+      });
+      return;
+    }
+
+    try {
+      const pageUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(
+        FB_PAGE_ID
+      )}?fields=id,name,category,about,fan_count,followers_count,link,picture.type(large)&access_token=${encodeURIComponent(
+        accessToken
+      )}`;
+
+      const pageRes = await fetch(pageUrl);
+      const pagePayload = (await pageRes.json()) as {
+        id?: string;
+        name?: string;
+        category?: string;
+        about?: string;
+        fan_count?: number;
+        followers_count?: number;
+        link?: string;
+        picture?: { data?: { url?: string } };
+        error?: { message?: string; code?: number; error_subcode?: number };
+      };
+
+      type RawMetaPost = {
+        id: string;
+        message?: string;
+        story?: string;
+        created_time?: string;
+        permalink_url?: string;
+        full_picture?: string;
+        shares?: { count?: number };
+        likes?: { summary?: { total_count?: number } };
+        comments?: { summary?: { total_count?: number } };
+      };
+
+      const safeUrl = (val?: string): string | undefined =>
+        typeof val === 'string' && /^https?:\/\//i.test(val) ? val : undefined;
+
+      if (!pageRes.ok || pagePayload.error) {
+        const errInfo = classifyMetaGraphError(pagePayload.error);
+        res.json({
+          connected: false,
+          pageId: FB_PAGE_ID,
+          page: null,
+          posts: [],
+          error: errInfo.message,
+        });
+        return;
+      }
+
+      // Cascade through Page posts endpoints & field sets so tokens with pages_read_engagement
+      // (without pages_read_user_content) still display recent page posts cleanly.
+      const postAttempts: Array<{ edge: string; fields: string; hasEngagement: boolean }> = [
+        {
+          edge: 'published_posts',
+          fields:
+            'id,message,story,created_time,permalink_url,full_picture,shares,likes.summary(true),comments.summary(true)',
+          hasEngagement: true,
+        },
+        {
+          edge: 'published_posts',
+          fields: 'id,message,story,created_time,permalink_url,full_picture',
+          hasEngagement: false,
+        },
+        {
+          edge: 'feed',
+          fields: 'id,message,story,created_time,permalink_url,full_picture',
+          hasEngagement: false,
+        },
+      ];
+
+      let rawPosts: RawMetaPost[] | null = null;
+      let hasEngagementStats = false;
+      let lastPostsErrorObj: { message?: string; code?: number; error_subcode?: number } | undefined;
+
+      for (const attempt of postAttempts) {
+        const attemptUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(
+          FB_PAGE_ID
+        )}/${attempt.edge}?fields=${encodeURIComponent(
+          attempt.fields
+        )}&limit=8&access_token=${encodeURIComponent(accessToken)}`;
+        const attemptRes = await fetch(attemptUrl);
+        const attemptJson = (await attemptRes.json()) as {
+          data?: RawMetaPost[];
+          error?: { message?: string; code?: number; error_subcode?: number };
+        };
+        if (attemptRes.ok && !attemptJson.error && Array.isArray(attemptJson.data)) {
+          rawPosts = attemptJson.data;
+          hasEngagementStats = attempt.hasEngagement;
+          lastPostsErrorObj = undefined;
+          break;
+        }
+        lastPostsErrorObj = attemptJson.error;
+      }
+
+      let postsError: string | null = null;
+      if (!rawPosts && lastPostsErrorObj) {
+        const rawMsg = (lastPostsErrorObj.message || '').trim();
+        const errCode = lastPostsErrorObj.code;
+        if (
+          errCode === 190 ||
+          /session has been invalidated|error validating access token/i.test(rawMsg)
+        ) {
+          postsError =
+            'انتهت صلاحية رمز الوصول (FB_PAGE_ACCESS_TOKEN)، يرجى إنشاء رمز جديد من إعدادات مستخدم النظام في Meta Business.';
+        } else if (
+          errCode === 10 ||
+          errCode === 200 ||
+          errCode === 294 ||
+          /permission|pages_read_engagement|pages_read_user_content/i.test(rawMsg)
+        ) {
+          postsError =
+            'عرض المنشورات داخل اللوحة يتطلب تفعيل صلاحية pages_read_engagement (و pages_read_user_content للتفاعل) عند إنشاء رمز الوصول من مستخدم النظام في Meta Business. يمكنك متابعة وإدارة جميع المنشورات مباشرة من زر «المحتوى والمنشورات» أعلاه.';
+        } else {
+          postsError =
+            rawMsg || 'تعذر جلب منشورات الصفحة حالياً من Meta Graph API.';
+        }
+      }
+
+      const posts = Array.isArray(rawPosts)
+        ? rawPosts.map((p) => ({
+            id: p.id,
+            message: (p.message || p.story || '').trim(),
+            createdTime: p.created_time || '',
+            permalinkUrl: safeUrl(p.permalink_url),
+            fullPicture: safeUrl(p.full_picture),
+            likesCount: hasEngagementStats
+              ? p.likes?.summary?.total_count ?? 0
+              : null,
+            commentsCount: hasEngagementStats
+              ? p.comments?.summary?.total_count ?? 0
+              : null,
+            sharesCount: hasEngagementStats ? p.shares?.count ?? 0 : null,
+          }))
+        : [];
+
+      res.json({
+        connected: true,
+        pageId: pagePayload.id || FB_PAGE_ID,
+        page: {
+          id: pagePayload.id || FB_PAGE_ID,
+          name: pagePayload.name || 'صفحة ماجدتال',
+          category: pagePayload.category || '',
+          about: pagePayload.about || '',
+          fanCount:
+            typeof pagePayload.fan_count === 'number'
+              ? pagePayload.fan_count
+              : null,
+          followersCount:
+            typeof pagePayload.followers_count === 'number'
+              ? pagePayload.followers_count
+              : null,
+          link: safeUrl(pagePayload.link) || FB_PAGE_URL,
+          pictureUrl: safeUrl(pagePayload.picture?.data?.url),
+        },
+        posts,
+        postsError,
+        error: null,
+      });
+    } catch {
+      res.json({
+        connected: false,
+        pageId: FB_PAGE_ID,
+        page: null,
+        posts: [],
+        error: 'تعذر الاتصال بخوادم Meta Graph API حالياً، حاول مرة أخرى بعد لحظات.',
+      });
+    }
+  });
+
+  // Publish New Post to Facebook Page (Admin Protected)
+  app.post('/api/facebook/posts', requireAdmin, async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, 'fb_post', 10, 15 * 60 * 1000)) {
+      res.status(429).json({
+        error: 'تم تجاوز حد النشر المؤقت، يرجى الانتظار عدة دقائق.',
+      });
+      return;
+    }
+
+    const body = req.body as { message?: string; link?: string };
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    const link = typeof body.link === 'string' ? body.link.trim() : '';
+
+    if (!message || message.length > 2000) {
+      res.status(400).json({
+        error: 'يرجى كتابة نص المنشور (بحد أقصى 2000 حرف).',
+      });
+      return;
+    }
+    if (link && (!/^https?:\/\/\S+$/i.test(link) || link.length > 500)) {
+      res.status(400).json({
+        error: 'الرابط المرفق غير صالح (يجب أن يبدأ بـ https://).',
+      });
+      return;
+    }
+
+    const rawAccessToken = resolveFacebookAccessToken();
+    const accessToken = rawAccessToken
+      ? await resolveEffectivePageAccessToken(rawAccessToken)
+      : '';
+    if (!accessToken) {
+      res.status(400).json({
+        error: 'رمز الوصول FB_PAGE_ACCESS_TOKEN غير مفعّل على الخادم.',
+      });
+      return;
+    }
+
+    try {
+      const params = new URLSearchParams();
+      params.set('message', message);
+      if (link) params.set('link', link);
+      params.set('access_token', accessToken);
+
+      const postRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(FB_PAGE_ID)}/feed`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        }
+      );
+
+      const payload = (await postRes.json()) as {
+        id?: string;
+        error?: { message?: string; code?: number; error_subcode?: number };
+      };
+
+      if (!postRes.ok || payload.error || !payload.id) {
+        const errInfo = classifyMetaGraphError(payload.error);
+        const permissionHint =
+          errInfo.code === 'permission_error'
+            ? 'يتطلب النشر المباشر تفعيل صلاحية pages_manage_posts على رمز الوصول في Meta Business، أو يمكنك النشر مباشرة عبر زر «فتح Meta Business Suite».'
+            : errInfo.message;
+        res.status(400).json({ error: permissionHint });
+        return;
+      }
+
+      res.status(201).json({ ok: true, id: payload.id });
+    } catch {
+      res.status(502).json({
+        error: 'تعذر الاتصال بخوادم Meta لنشر المنشور حالياً.',
+      });
+    }
+  });
+
   // Public Non-PII Quote Status Tracking
   app.get('/api/quotes/track', async (req: Request, res: Response) => {
     const rawCode = typeof req.query.code === 'string' ? req.query.code.trim().toUpperCase() : '';

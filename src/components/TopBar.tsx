@@ -28,6 +28,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   } else if (activeTab === 'facebook') {
     sectionTitle = 'رسائل عملاء فيسبوك';
     detailTitle = 'صندوق الوارد والربط المباشر';
+  } else if (activeTab === 'meta') {
+    sectionTitle = 'حساب ميتا (Meta)';
+    detailTitle = 'Meta Business Suite';
   } else if (activeTab === 'orders') {
     sectionTitle = 'أوامر الشغل والمتابعة';
     detailTitle = 'جدول الإنتاج والمقاسات';

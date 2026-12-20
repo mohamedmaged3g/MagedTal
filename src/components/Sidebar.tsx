@@ -4,6 +4,7 @@ import {
   Calculator,
   ClipboardList,
   ExternalLink,
+  Globe,
   KeyRound,
   LayoutDashboard,
   Layers,
@@ -24,6 +25,7 @@ export type ActiveTab =
   | 'overview'
   | 'workspace'
   | 'facebook'
+  | 'meta'
   | 'orders'
   | 'pricing'
   | 'security';
@@ -93,6 +95,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'رسائل عملاء فيسبوك',
       icon: <MessageSquare className="w-4 h-4 shrink-0" />,
       count: unreadInquiriesCount,
+    },
+    {
+      id: 'meta',
+      label: 'حساب ميتا (Meta)',
+      icon: <Globe className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'orders',

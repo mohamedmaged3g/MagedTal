@@ -8,6 +8,10 @@ import {
 
 export const FACEBOOK_PAGE_ID = '61596916040640';
 export const FACEBOOK_PAGE_URL = 'https://www.facebook.com/profile.php?id=61596916040640';
+export const META_BUSINESS_ID = '1197591429189736';
+export const META_ASSET_ID = '1436598899535176';
+export const META_BUSINESS_SUITE_URL =
+  'https://business.facebook.com/latest/home?business_id=1197591429189736&asset_id=1436598899535176';
 
 export const PROFILE_TYPES: { id: ProfileCategory; label: string }[] = [
   { id: 'aluminum', label: 'ألومنيوم' },

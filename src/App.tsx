@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { AdminLoginModal } from './components/AdminLoginModal.tsx';
 import { CustomerAccountModal } from './components/CustomerAccountModal.tsx';
 import { FacebookInboxView } from './components/FacebookInboxView.tsx';
+import { MetaBusinessView } from './components/MetaBusinessView.tsx';
 import { OrderModal } from './components/OrderModal.tsx';
 import { OrdersView } from './components/OrdersView.tsx';
 import { OverviewView } from './components/OverviewView.tsx';
@@ -1119,6 +1120,14 @@ export default function App() {
                   onSendReply={handleSendReply}
                   onDeleteInquiry={handleDeleteInquiry}
                   onConvertToOrder={handleConvertInquiryToOrder}
+                />
+              )}
+
+              {activeTab === 'meta' && (
+                <MetaBusinessView
+                  authToken={authToken}
+                  unreadInquiriesCount={unreadInquiriesCount}
+                  onOpenLocalInbox={() => setActiveTab('facebook')}
                 />
               )}
 
