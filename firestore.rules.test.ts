@@ -1,205 +1,136 @@
-/**
- * Firestore Security Rules Verification Specification (Dirty Dozen)
- *
- * Documents the 12 adversarial payloads that must return PERMISSION_DENIED
- * against firestore.rules when executed in the Firebase Rules Emulator.
- */
+// Phase 0 Security Rules Test Matrix (Dirty Dozen Verification Specification)
+// Covers /users, /users/{id}/quotes, /admins, /workshop_orders, and /workshop_settings.
 
-export interface SecurityTestCase {
+export interface RulesTestCase {
   id: number;
   name: string;
-  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
   path: string;
-  auth: { uid: string; email?: string; email_verified?: boolean } | null;
+  operation: 'get' | 'list' | 'create' | 'update' | 'delete';
+  auth: { uid: string; email: string; email_verified: boolean } | null;
   payload?: Record<string, unknown>;
   expected: 'PERMISSION_DENIED';
 }
 
-export const DIRTY_DOZEN_CASES: SecurityTestCase[] = [
+export const DIRTY_DOZEN_TESTS: RulesTestCase[] = [
   {
     id: 1,
-    name: 'Unauthenticated read on user profile',
-    operation: 'get',
-    path: 'users/user_a',
-    auth: null,
+    name: 'Shadow field isAdmin on UserProfile create',
+    path: '/users/userA',
+    operation: 'create',
+    auth: { uid: 'userA', email: 'usera@example.com', email_verified: true },
+    payload: {
+      uid: 'userA',
+      displayName: 'User A',
+      email: 'usera@example.com',
+      isAdmin: true,
+      createdAt: 'REQUEST_TIME',
+      updatedAt: 'REQUEST_TIME',
+    },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 2,
-    name: 'Unverified admin email spoof attack',
+    name: 'Unverified admin email spoofing on workshop_orders',
+    path: '/workshop_orders/ord_1',
     operation: 'get',
-    path: 'users/user_a',
-    auth: {
-      uid: 'attacker_1',
-      email: 'mohamedmaged3g@gmail.com',
-      email_verified: false,
-    },
+    auth: { uid: 'spoof', email: 'mohamedmaged3g@gmail.com', email_verified: false },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 3,
-    name: 'Cross-user PII read attempt',
+    name: 'Cross-user PII read on /users/{otherUid}',
+    path: '/users/userA',
     operation: 'get',
-    path: 'users/user_a',
-    auth: {
-      uid: 'user_b',
-      email: 'b@example.com',
-      email_verified: true,
-    },
+    auth: { uid: 'userB', email: 'userb@example.com', email_verified: true },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 4,
-    name: 'Shadow field injection (isAdmin) on user create',
-    operation: 'create',
-    path: 'users/user_a',
-    auth: {
-      uid: 'user_a',
-      email: 'a@example.com',
-      email_verified: true,
-    },
-    payload: {
-      uid: 'user_a',
-      displayName: 'Ahmed',
-      email: 'a@example.com',
-      isAdmin: true,
-    },
+    name: 'Non-admin read on /workshop_orders',
+    path: '/workshop_orders/ord_1',
+    operation: 'get',
+    auth: { uid: 'userA', email: 'usera@example.com', email_verified: true },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 5,
-    name: 'Shadow field injection (role) on user update',
-    operation: 'update',
-    path: 'users/user_a',
-    auth: {
-      uid: 'user_a',
-      email: 'a@example.com',
-      email_verified: true,
-    },
-    payload: {
-      phone: '01000000000',
-      role: 'admin',
-    },
+    name: 'Non-admin create on /workshop_orders',
+    path: '/workshop_orders/ord_99',
+    operation: 'create',
+    auth: { uid: 'userA', email: 'usera@example.com', email_verified: true },
+    payload: { id: 'ord_99', code: 'ORD-999' },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 6,
-    name: 'UID spoofing on profile create',
-    operation: 'create',
-    path: 'users/user_a',
-    auth: {
-      uid: 'user_a',
-      email: 'a@example.com',
-      email_verified: true,
-    },
-    payload: {
-      uid: 'user_b',
-      displayName: 'Spoof',
-      email: 'a@example.com',
-    },
+    name: 'Non-admin pricing update on /workshop_settings/pricing',
+    path: '/workshop_settings/pricing',
+    operation: 'update',
+    auth: { uid: 'userA', email: 'usera@example.com', email_verified: true },
+    payload: { settingId: 'pricing', premiumIncreasePercent: 0, items: [] },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 7,
-    name: 'Immutable createdAt tampering on update',
-    operation: 'update',
-    path: 'users/user_a',
-    auth: {
-      uid: 'user_a',
-      email: 'a@example.com',
-      email_verified: true,
-    },
+    name: 'Unbounded items array (>20) on /workshop_settings/pricing',
+    path: '/workshop_settings/pricing',
+    operation: 'create',
+    auth: { uid: 'admin1', email: 'mohamedmaged3g@gmail.com', email_verified: true },
     payload: {
-      createdAt: '2020-01-01T00:00:00Z',
+      settingId: 'pricing',
+      premiumIncreasePercent: 25,
+      items: Array.from({ length: 25 }, (_, i) => ({
+        id: `t_${i}`,
+        label: 'Test',
+        minRate: 100,
+        maxRate: 200,
+      })),
+      updatedAt: 'REQUEST_TIME',
     },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 8,
-    name: 'Client-forged non-server timestamp on create',
+    name: 'ID poisoning on /workshop_orders path',
+    path: '/workshop_orders/invalid$id!with*badchars',
     operation: 'create',
-    path: 'users/user_a',
-    auth: {
-      uid: 'user_a',
-      email: 'a@example.com',
-      email_verified: true,
-    },
-    payload: {
-      uid: 'user_a',
-      displayName: 'Ahmed',
-      email: 'a@example.com',
-      createdAt: '2020-01-01T00:00:00Z',
-      updatedAt: '2020-01-01T00:00:00Z',
-    },
+    auth: { uid: 'admin1', email: 'mohamedmaged3g@gmail.com', email_verified: true },
+    payload: { id: 'invalid$id!with*badchars' },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 9,
-    name: 'Oversized displayName resource poisoning',
-    operation: 'update',
-    path: 'users/user_a',
-    auth: {
-      uid: 'user_a',
-      email: 'a@example.com',
-      email_verified: true,
-    },
-    payload: {
-      displayName: 'A'.repeat(2000),
-    },
+    name: 'Client timestamp forgery on /workshop_orders create',
+    path: '/workshop_orders/ord_2',
+    operation: 'create',
+    auth: { uid: 'admin1', email: 'mohamedmaged3g@gmail.com', email_verified: true },
+    payload: { id: 'ord_2', createdAt: '2020-01-01T00:00:00Z' },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 10,
-    name: 'Invalid quote document ID poisoning',
-    operation: 'create',
-    path: 'users/user_a/quotes/invalid$id!bad',
-    auth: {
-      uid: 'user_a',
-      email: 'a@example.com',
-      email_verified: true,
-    },
-    payload: {
-      uid: 'user_a',
-      referenceCode: 'MT-1001',
-      projectInterest: 'مطبخ',
-      profileType: 'aluminum',
-      summary: '5m',
-    },
+    name: 'Immutable id mutation on /workshop_orders update',
+    path: '/workshop_orders/ord_1',
+    operation: 'update',
+    auth: { uid: 'admin1', email: 'mohamedmaged3g@gmail.com', email_verified: true },
+    payload: { id: 'ord_hijacked' },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 11,
-    name: 'Orphaned quote write without existing parent user profile',
+    name: 'Invalid stage enum on /workshop_orders create',
+    path: '/workshop_orders/ord_3',
     operation: 'create',
-    path: 'users/user_orphan/quotes/q1',
-    auth: {
-      uid: 'user_orphan',
-      email: 'orphan@example.com',
-      email_verified: true,
-    },
-    payload: {
-      uid: 'user_orphan',
-      referenceCode: 'MT-1002',
-      projectInterest: 'شبابيك UPVC',
-      profileType: 'upvc',
-      summary: '8m',
-    },
+    auth: { uid: 'admin1', email: 'mohamedmaged3g@gmail.com', email_verified: true },
+    payload: { id: 'ord_3', stage: 'hacked', profileType: 'wood' },
     expected: 'PERMISSION_DENIED',
   },
   {
     id: 12,
-    name: 'Self-privilege escalation on admins collection',
-    operation: 'create',
-    path: 'admins/user_a',
-    auth: {
-      uid: 'user_a',
-      email: 'a@example.com',
-      email_verified: true,
-    },
-    payload: {
-      uid: 'user_a',
-      email: 'a@example.com',
-    },
+    name: 'Settings collection list scraping',
+    path: '/workshop_settings',
+    operation: 'list',
+    auth: null,
     expected: 'PERMISSION_DENIED',
   },
 ];

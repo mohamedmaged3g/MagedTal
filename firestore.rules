@@ -81,6 +81,67 @@ service cloud.firestore {
         data.createdAt is timestamp;
     }
 
+    function isValidWorkshopOrder(data, orderId) {
+      return data.keys().hasAll([
+          'id', 'code', 'clientName', 'clientPhone', 'source', 'profileType',
+          'projectType', 'stage', 'dimensionsNote', 'totalCost', 'paidDeposit',
+          'activeToolId', 'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'code', 'clientName', 'clientPhone', 'source', 'profileType',
+          'profileSystem', 'projectType', 'stage', 'dimensionsNote', 'totalCost',
+          'paidDeposit', 'activeToolId', 'linkedInquiryId',
+          'createdAtIso', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == orderId && isValidId(data.id) &&
+        data.code is string && data.code.size() >= 2 && data.code.size() <= 32 && data.code.matches('^[A-Z0-9_\\-]+$') &&
+        data.clientName is string && data.clientName.size() >= 1 && data.clientName.size() <= 160 &&
+        data.clientPhone is string && data.clientPhone.size() <= 40 &&
+        data.source is string && (data.source == 'facebook' || data.source == 'shop' || data.source == 'direct') &&
+        data.profileType is string && (data.profileType == 'aluminum' || data.profileType == 'upvc') &&
+        (!('profileSystem' in data) || (data.profileSystem is string && data.profileSystem.size() <= 120)) &&
+        data.projectType is string && data.projectType.size() >= 1 && data.projectType.size() <= 160 &&
+        data.stage is string && (
+          data.stage == 'design_3d' ||
+          data.stage == 'takhseem' ||
+          data.stage == 'costing' ||
+          data.stage == 'fabrication' ||
+          data.stage == 'delivery'
+        ) &&
+        data.dimensionsNote is string && data.dimensionsNote.size() <= 1000 &&
+        data.totalCost is number && data.totalCost >= 0 && data.totalCost <= 100000000 &&
+        data.paidDeposit is number && data.paidDeposit >= 0 && data.paidDeposit <= 100000000 &&
+        data.activeToolId is string && (
+          data.activeToolId == 'takhseem-pro' ||
+          data.activeToolId == 'kitchen-workshop' ||
+          data.activeToolId == 'kitchen-3d-studio' ||
+          data.activeToolId == 'workshop-manager' ||
+          data.activeToolId == 'shop-manager'
+        ) &&
+        (!('linkedInquiryId' in data) || (
+          data.linkedInquiryId is string && isValidId(data.linkedInquiryId)
+        )) &&
+        data.createdAtIso is string && data.createdAtIso.size() <= 40 &&
+        data.updatedAtIso is string && data.updatedAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
+    function isValidWorkshopPricing(data, settingId) {
+      return settingId == 'pricing' &&
+        data.keys().hasAll(['settingId', 'premiumIncreasePercent', 'items', 'updatedAt']) &&
+        data.keys().hasOnly(['settingId', 'premiumIncreasePercent', 'items', 'updatedAt']) &&
+        data.settingId is string && data.settingId == 'pricing' &&
+        data.premiumIncreasePercent is number && data.premiumIncreasePercent >= 0 && data.premiumIncreasePercent <= 200 &&
+        data.items is list && data.items.size() >= 1 && data.items.size() <= 20 &&
+        data.items[0] is map &&
+        data.items[0].id is string && data.items[0].id.size() >= 1 && data.items[0].id.size() <= 64 &&
+        data.items[0].label is string && data.items[0].label.size() >= 1 && data.items[0].label.size() <= 160 &&
+        data.items[0].minRate is number && data.items[0].minRate >= 0 &&
+        data.items[0].maxRate is number && data.items[0].maxRate >= data.items[0].minRate &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection: /admins/{adminId} ---
     match /admins/{adminId} {
       allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
@@ -131,6 +192,44 @@ service cloud.firestore {
         allow update: if false;
         allow delete: if isVerifiedUser() && isValidId(userId) && isValidId(quoteId) && (isOwner(userId) || isAdmin()) && parentUserExists(userId);
       }
+    }
+
+    // --- Collection: /workshop_orders/{orderId} (Strict Admin-Only PII Protection) ---
+    match /workshop_orders/{orderId} {
+      allow get: if isVerifiedUser() && isValidId(orderId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidWorkshopOrder(incoming(), orderId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(orderId) &&
+        isValidWorkshopOrder(incoming(), orderId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(orderId) && isAdmin();
+    }
+
+    // --- Collection: /workshop_settings/{settingId} (Public Meter Pricing Read, Admin Write) ---
+    match /workshop_settings/{settingId} {
+      allow get: if isValidId(settingId) && settingId == 'pricing';
+      allow list: if false;
+      allow create: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        isValidWorkshopPricing(incoming(), settingId) &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(settingId) &&
+        isValidWorkshopPricing(incoming(), settingId) &&
+        incoming().settingId == existing().settingId &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if false;
     }
   }
 }

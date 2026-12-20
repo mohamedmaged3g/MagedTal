@@ -9,10 +9,13 @@ import {
 import {
   Timestamp,
   collection,
+  deleteDoc,
   doc,
   getDoc,
   getDocFromServer,
+  getDocs,
   getFirestore,
+  limit,
   onSnapshot,
   query,
   serverTimestamp,
@@ -24,8 +27,12 @@ import {
 import firebaseConfig from '../firebase-applet-config.json';
 import type {
   CustomerProfile,
+  EstimatorOption,
+  EstimatorPricingConfig,
   ProfileCategory,
+  ToolId,
   UserQuoteRecord,
+  WorkshopOrder,
 } from './types.ts';
 
 const app = initializeApp(firebaseConfig);
@@ -308,4 +315,255 @@ export function subscribeUserQuotes(
       }
     }
   );
+}
+
+export const BOOTSTRAPPED_ADMIN_EMAIL = 'mohamedmaged3g@gmail.com';
+
+export function isFirebaseAdminUser(): boolean {
+  const user = auth.currentUser;
+  return Boolean(
+    user &&
+      user.emailVerified &&
+      user.email?.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
+  );
+}
+
+const VALID_TOOL_IDS = new Set<ToolId>([
+  'takhseem-pro',
+  'kitchen-workshop',
+  'kitchen-3d-studio',
+  'workshop-manager',
+  'shop-manager',
+]);
+
+export async function loadPublicPricingFromFirestore(): Promise<EstimatorPricingConfig | null> {
+  const path = 'workshop_settings/pricing';
+  try {
+    const snap = await getDoc(doc(db, 'workshop_settings', 'pricing'));
+    if (!snap.exists()) return null;
+    const data = snap.data() as {
+      items?: EstimatorOption[];
+      premiumIncreasePercent?: number;
+      updatedAt?: Timestamp;
+    };
+    if (!Array.isArray(data.items) || data.items.length === 0) return null;
+    return {
+      items: data.items,
+      premiumIncreasePercent:
+        typeof data.premiumIncreasePercent === 'number'
+          ? data.premiumIncreasePercent
+          : 25,
+      updatedAt:
+        data.updatedAt && typeof data.updatedAt.toDate === 'function'
+          ? data.updatedAt.toDate().toISOString()
+          : undefined,
+    };
+  } catch {
+    return null;
+  }
+}
+
+export async function savePricingToFirestore(
+  config: EstimatorPricingConfig
+): Promise<void> {
+  if (!isFirebaseAdminUser()) return;
+  const path = 'workshop_settings/pricing';
+  const ref = doc(db, 'workshop_settings', 'pricing');
+
+  const safeItems = config.items.slice(0, 20).map((item, idx) => {
+    const minRate = Math.max(0, Math.round(Number(item.minRate) || 0));
+    const maxRate = Math.max(minRate, Math.round(Number(item.maxRate) || minRate));
+    const minQty = Math.max(1, Math.round(Number(item.minQty) || 1));
+    const maxQty = Math.max(minQty, Math.round(Number(item.maxQty) || 40));
+    const defaultQty = Math.min(
+      maxQty,
+      Math.max(minQty, Math.round(Number(item.defaultQty) || minQty))
+    );
+    return {
+      id: clampString(item.id || `type_${idx + 1}`, 64) || `type_${idx + 1}`,
+      label: clampString(item.label || `نوع ${idx + 1}`, 160) || `نوع ${idx + 1}`,
+      formInterest: clampString(item.formInterest || item.label || 'مطبخ', 160),
+      unitLabel: clampString(item.unitLabel || 'المساحة بالمتر المربع (م²)', 160),
+      minRate,
+      maxRate,
+      defaultQty,
+      minQty,
+      maxQty,
+    };
+  });
+
+  if (safeItems.length === 0) return;
+
+  const payload = {
+    settingId: 'pricing',
+    premiumIncreasePercent: Math.min(
+      200,
+      Math.max(0, Math.round(Number(config.premiumIncreasePercent) || 0))
+    ),
+    items: safeItems,
+    updatedAt: serverTimestamp(),
+  };
+
+  try {
+    await setDoc(ref, payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+function buildOrderFirestoreFields(
+  order: WorkshopOrder
+): Record<string, unknown> {
+  const safeId = sanitizeId(order.id);
+  const safeCode =
+    (order.code || 'ORD-1001')
+      .toUpperCase()
+      .replace(/[^A-Z0-9_-]/g, '')
+      .slice(0, 32) || 'ORD-1001';
+  const safeSource =
+    order.source === 'facebook' ||
+    order.source === 'shop' ||
+    order.source === 'direct'
+      ? order.source
+      : 'direct';
+  const safeProfileType: ProfileCategory =
+    order.profileType === 'upvc' ? 'upvc' : 'aluminum';
+  const safeStage =
+    order.stage === 'design_3d' ||
+    order.stage === 'takhseem' ||
+    order.stage === 'costing' ||
+    order.stage === 'fabrication' ||
+    order.stage === 'delivery'
+      ? order.stage
+      : 'design_3d';
+  const safeToolId: ToolId = VALID_TOOL_IDS.has(order.activeToolId)
+    ? order.activeToolId
+    : 'kitchen-3d-studio';
+
+  const base: Record<string, unknown> = {
+    id: safeId,
+    code: safeCode.length >= 2 ? safeCode : 'ORD-1001',
+    clientName: clampString(order.clientName || 'عميل', 160) || 'عميل',
+    clientPhone: clampString(order.clientPhone || '', 40),
+    source: safeSource,
+    profileType: safeProfileType,
+    projectType:
+      clampString(order.projectType || 'مطبخ ألومنيوم', 160) || 'مطبخ ألومنيوم',
+    stage: safeStage,
+    dimensionsNote: clampString(order.dimensionsNote || '', 1000),
+    totalCost: Math.min(100000000, Math.max(0, Number(order.totalCost) || 0)),
+    paidDeposit: Math.min(
+      100000000,
+      Math.max(0, Number(order.paidDeposit) || 0)
+    ),
+    activeToolId: safeToolId,
+    createdAtIso: clampString(order.createdAt || new Date().toISOString(), 40),
+    updatedAtIso: clampString(order.updatedAt || new Date().toISOString(), 40),
+  };
+
+  if (order.profileSystem && order.profileSystem.trim()) {
+    base.profileSystem = clampString(order.profileSystem, 120);
+  }
+  if (order.linkedInquiryId && order.linkedInquiryId.trim()) {
+    base.linkedInquiryId = sanitizeId(order.linkedInquiryId);
+  }
+  return base;
+}
+
+export async function saveWorkshopOrderToFirestore(
+  order: WorkshopOrder
+): Promise<void> {
+  if (!isFirebaseAdminUser()) return;
+  const safeId = sanitizeId(order.id);
+  const path = `workshop_orders/${safeId}`;
+  const ref = doc(db, 'workshop_orders', safeId);
+  const fields = buildOrderFirestoreFields({ ...order, id: safeId });
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, {
+        ...fields,
+        updatedAt: serverTimestamp(),
+      });
+    } else {
+      await setDoc(ref, {
+        ...fields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deleteWorkshopOrderFromFirestore(
+  orderId: string
+): Promise<void> {
+  if (!isFirebaseAdminUser()) return;
+  const safeId = sanitizeId(orderId);
+  const path = `workshop_orders/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'workshop_orders', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export async function loadWorkshopOrdersFromFirestore(): Promise<WorkshopOrder[]> {
+  if (!isFirebaseAdminUser()) return [];
+  const path = 'workshop_orders';
+  try {
+    const snap = await getDocs(
+      query(collection(db, 'workshop_orders'), limit(200))
+    );
+    const orders: WorkshopOrder[] = snap.docs.map((docSnap) => {
+      const d = docSnap.data() as Record<string, unknown>;
+      const rawToolId =
+        typeof d.activeToolId === 'string' &&
+        VALID_TOOL_IDS.has(d.activeToolId as ToolId)
+          ? (d.activeToolId as ToolId)
+          : 'kitchen-3d-studio';
+      return {
+        id: String(d.id || docSnap.id),
+        code: String(d.code || 'ORD-1001'),
+        clientName: String(d.clientName || ''),
+        clientPhone: String(d.clientPhone || ''),
+        source:
+          d.source === 'facebook' || d.source === 'shop' || d.source === 'direct'
+            ? d.source
+            : 'direct',
+        profileType: d.profileType === 'upvc' ? 'upvc' : 'aluminum',
+        ...(typeof d.profileSystem === 'string' && d.profileSystem
+          ? { profileSystem: d.profileSystem }
+          : {}),
+        projectType: String(d.projectType || ''),
+        stage:
+          d.stage === 'design_3d' ||
+          d.stage === 'takhseem' ||
+          d.stage === 'costing' ||
+          d.stage === 'fabrication' ||
+          d.stage === 'delivery'
+            ? d.stage
+            : 'design_3d',
+        dimensionsNote: String(d.dimensionsNote || ''),
+        totalCost: Number(d.totalCost) || 0,
+        paidDeposit: Number(d.paidDeposit) || 0,
+        activeToolId: rawToolId,
+        ...(typeof d.linkedInquiryId === 'string' && d.linkedInquiryId
+          ? { linkedInquiryId: d.linkedInquiryId }
+          : {}),
+        createdAt: String(d.createdAtIso || new Date().toISOString()),
+        updatedAt: String(d.updatedAtIso || new Date().toISOString()),
+      };
+    });
+    orders.sort(
+      (a, b) =>
+        new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+    );
+    return orders;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
 }

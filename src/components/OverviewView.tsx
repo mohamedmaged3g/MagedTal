@@ -1,6 +1,7 @@
 import React from 'react';
 import {
   ArrowLeft,
+  Cloud,
   ExternalLink,
   MessageSquare,
   Plus,
@@ -27,6 +28,9 @@ interface OverviewViewProps {
   inquiries: FacebookInquiry[];
   fbStatus: FacebookStatusResponse | null;
   authStatus: AuthSessionStatus | null;
+  firestoreCloudActive?: boolean;
+  cloudSyncLoading?: boolean;
+  onEnableCloudSync?: () => Promise<void>;
   onOpenTool: (toolId: ToolId) => void;
   onSelectTab: (tab: ActiveTab) => void;
   onNewOrder: () => void;
@@ -37,6 +41,9 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   inquiries,
   fbStatus,
   authStatus,
+  firestoreCloudActive = false,
+  cloudSyncLoading = false,
+  onEnableCloudSync,
   onOpenTool,
   onSelectTab,
   onNewOrder,
@@ -44,32 +51,61 @@ export const OverviewView: React.FC<OverviewViewProps> = ({
   const activeOrders = orders.filter((o) => o.stage !== 'delivery');
   const unreadInquiries = inquiries.filter((i) => i.status === 'new');
   const totalContractValue = orders.reduce((acc, o) => acc + (o.totalCost || 0), 0);
+  const isCloudPersistenceActive = Boolean(
+    authStatus?.persistentDbConfigured || firestoreCloudActive
+  );
   const needsSetupHint =
     authStatus &&
-    (authStatus.usingDefaultPassword || !authStatus.persistentDbConfigured);
+    (authStatus.usingDefaultPassword || !isCloudPersistenceActive);
 
   return (
     <div className="space-y-8">
       {needsSetupHint && (
-        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl px-4 py-3 flex items-start gap-3 text-xs text-amber-950 dark:text-amber-200">
-          <ShieldAlert className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
-          <div className="space-y-1">
-            <p className="font-bold">توصية تأمين وحفظ البيانات على Vercel</p>
-            <p className="leading-relaxed text-amber-900 dark:text-amber-300">
-              {authStatus.usingDefaultPassword && (
-                <span>
-                  أضف <code className="font-mono">ADMIN_PASSWORD</code> في إعدادات Vercel لتعيين كلمة مرور خاصة بك.{' '}
-                </span>
-              )}
-              {!authStatus.persistentDbConfigured && (
-                <span>
-                  للحفظ الدائم لطلبات العملاء والصور دون مسحها عند إعادة التشغيل، أضف{' '}
-                  <code className="font-mono">UPSTASH_REDIS_REST_URL</code> و{' '}
-                  <code className="font-mono">UPSTASH_REDIS_REST_TOKEN</code> (من Vercel Marketplace مجاناً).
-                </span>
-              )}
-            </p>
+        <div className="bg-amber-50 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-900 rounded-xl px-4 py-3.5 flex flex-wrap items-start justify-between gap-3 text-xs text-amber-950 dark:text-amber-200">
+          <div className="flex items-start gap-3 flex-1 min-w-[240px]">
+            <ShieldAlert className="w-4 h-4 text-amber-700 dark:text-amber-400 shrink-0 mt-0.5" />
+            <div className="space-y-1">
+              <p className="font-bold">تفعيل الحفظ السحابي الدائم وتأمين البيانات</p>
+              <p className="leading-relaxed text-amber-900 dark:text-amber-300">
+                {authStatus.usingDefaultPassword && (
+                  <span>
+                    قم بتغيير كلمة مرور المدير من قسم{' '}
+                    <button
+                      type="button"
+                      onClick={() => onSelectTab('security')}
+                      className="underline font-semibold"
+                    >
+                      الأمان وكلمة المرور
+                    </button>
+                    .{' '}
+                  </span>
+                )}
+                {!isCloudPersistenceActive && (
+                  <span>
+                    فعّل المزامنة السحابية عبر <strong>Firebase Firestore</strong> بنقرة واحدة لحفظ أوامر الشغل وأسعار المتر دائماً دون فقدان عند إعادة التشغيل، أو أضف{' '}
+                    <code className="font-mono">UPSTASH_REDIS_REST_URL</code> و{' '}
+                    <code className="font-mono">UPSTASH_REDIS_REST_TOKEN</code> في Vercel للحفظ الخادمي الكامل للصور.
+                  </span>
+                )}
+              </p>
+            </div>
           </div>
+
+          {!isCloudPersistenceActive && onEnableCloudSync && (
+            <button
+              type="button"
+              onClick={() => void onEnableCloudSync()}
+              disabled={cloudSyncLoading}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white disabled:opacity-60 rounded-lg transition-colors shrink-0"
+            >
+              <Cloud className="w-3.5 h-3.5" />
+              <span>
+                {cloudSyncLoading
+                  ? 'جاري الربط...'
+                  : 'تفعيل الحفظ السحابي (Firebase)'}
+              </span>
+            </button>
+          )}
         </div>
       )}
 

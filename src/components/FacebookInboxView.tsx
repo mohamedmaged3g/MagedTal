@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import {
+  AlertTriangle,
   Check,
   ChevronDown,
   ChevronUp,
@@ -24,6 +25,7 @@ import {
 import type {
   FacebookInquiry,
   FacebookStatusResponse,
+  FacebookSyncErrorInfo,
   InquiryStatus,
   ProfileCategory,
 } from '../types.ts';
@@ -33,6 +35,7 @@ interface FacebookInboxViewProps {
   fbStatus: FacebookStatusResponse | null;
   syncing: boolean;
   syncError: string | null;
+  syncErrorInfo?: FacebookSyncErrorInfo | null;
   onSync: () => Promise<void>;
   onCreateInquiry: (payload: {
     customerName: string;
@@ -45,6 +48,8 @@ interface FacebookInboxViewProps {
   onSendReply: (inquiryId: string, text: string) => Promise<{
     sentViaGraphApi?: boolean;
     graphWarning?: string;
+    graphWarningDetail?: string;
+    graphWarningCode?: string;
   }>;
   onDeleteInquiry: (id: string) => Promise<void>;
   onConvertToOrder: (inquiry: FacebookInquiry) => void;
@@ -55,6 +60,7 @@ export const FacebookInboxView: React.FC<FacebookInboxViewProps> = ({
   fbStatus,
   syncing,
   syncError,
+  syncErrorInfo,
   onSync,
   onCreateInquiry,
   onSendReply,
@@ -67,7 +73,11 @@ export const FacebookInboxView: React.FC<FacebookInboxViewProps> = ({
   const [filter, setFilter] = useState<'all' | InquiryStatus>('all');
   const [replyText, setReplyText] = useState('');
   const [sendingReply, setSendingReply] = useState(false);
-  const [replyFeedback, setReplyFeedback] = useState<string | null>(null);
+  const [replyFeedback, setReplyFeedback] = useState<{
+    kind: 'success' | 'warning' | 'info';
+    text: string;
+    detail?: string;
+  } | null>(null);
   const [showSetupGuide, setShowSetupGuide] = useState(
     !fbStatus?.graphApiConfigured
   );
@@ -89,6 +99,15 @@ export const FacebookInboxView: React.FC<FacebookInboxViewProps> = ({
 
   const activeInquiry =
     inquiries.find((i) => i.id === selectedId) || filtered[0] || null;
+
+  const isTokenError =
+    syncErrorInfo?.code === 'token_invalidated' ||
+    Boolean(
+      syncError &&
+        /error validating access token|session has been invalidated|انتهت صلاحية رمز الوصول/i.test(
+          syncError
+        )
+    );
 
   const webhookUrl =
     fbStatus?.webhookUrl || `${window.location.origin}/api/facebook/webhook`;
@@ -112,16 +131,27 @@ export const FacebookInboxView: React.FC<FacebookInboxViewProps> = ({
       const result = await onSendReply(activeInquiry.id, replyText.trim());
       setReplyText('');
       if (result.sentViaGraphApi) {
-        setReplyFeedback('تم إرسال الرد مباشرة إلى العميل على ماسنجر فيسبوك.');
+        setReplyFeedback({
+          kind: 'success',
+          text: 'تم إرسال الرد مباشرة إلى العميل على ماسنجر فيسبوك.',
+        });
       } else if (result.graphWarning) {
-        setReplyFeedback(result.graphWarning);
+        setReplyFeedback({
+          kind: 'warning',
+          text: result.graphWarning,
+          detail: result.graphWarningDetail,
+        });
       } else {
-        setReplyFeedback('تم تسجيل الرد في سجل المحادثة.');
+        setReplyFeedback({
+          kind: 'info',
+          text: 'تم تسجيل الرد في سجل المحادثة.',
+        });
       }
     } catch (err) {
-      setReplyFeedback(
-        err instanceof Error ? err.message : 'تعذر إرسال الرد'
-      );
+      setReplyFeedback({
+        kind: 'warning',
+        text: err instanceof Error ? err.message : 'تعذر إرسال الرد',
+      });
     } finally {
       setSendingReply(false);
     }
@@ -167,12 +197,16 @@ export const FacebookInboxView: React.FC<FacebookInboxViewProps> = ({
               <span aria-hidden="true">·</span>
               <span
                 className={
-                  fbStatus?.graphApiConfigured
+                  isTokenError
+                    ? 'text-red-700 dark:text-red-400 font-semibold'
+                    : fbStatus?.graphApiConfigured
                     ? 'text-emerald-700 dark:text-emerald-400 font-semibold'
                     : 'text-amber-700 dark:text-amber-400 font-semibold'
                 }
               >
-                {fbStatus?.graphApiConfigured
+                {isTokenError
+                  ? 'رمز الوصول منتهي الصلاحية — يلزم التجديد'
+                  : fbStatus?.graphApiConfigured
                   ? 'مربوطة بـ Meta Graph API'
                   : 'وضع Webhook + التسجيل اليدوي'}
               </span>
@@ -230,8 +264,111 @@ export const FacebookInboxView: React.FC<FacebookInboxViewProps> = ({
         </div>
 
         {syncError && (
-          <div className="mt-4 p-3 text-xs text-red-700 dark:text-red-300 bg-red-50 dark:bg-red-950/50 border border-red-200 dark:border-red-900 rounded-lg">
-            {syncError}
+          <div className="mt-4 p-4 text-xs text-red-800 dark:text-red-200 bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-900/80 rounded-xl space-y-3">
+            <div className="flex items-start gap-2.5">
+              <AlertTriangle className="w-4 h-4 text-red-600 dark:text-red-400 shrink-0 mt-0.5" />
+              <div className="space-y-1 flex-1">
+                <p className="font-bold text-red-900 dark:text-red-200 text-sm">
+                  {isTokenError
+                    ? 'انتهت صلاحية رمز الوصول لصفحة فيسبوك (FB_PAGE_ACCESS_TOKEN)'
+                    : 'تعذر مزامنة رسائل فيسبوك'}
+                </p>
+                <p className="leading-relaxed text-red-800 dark:text-red-300">
+                  {syncError}
+                </p>
+              </div>
+            </div>
+
+            {isTokenError && (
+              <div className="bg-white/80 dark:bg-slate-950/70 border border-red-200/80 dark:border-red-900/60 rounded-lg p-3.5 space-y-2.5 text-slate-700 dark:text-slate-300">
+                <p className="font-bold text-slate-900 dark:text-slate-100">
+                  الحل الدائم (حتى لا يتوقف الربط عند تغيير كلمة مرور فيسبوك مستقبلاً):
+                </p>
+                <ol className="list-decimal list-inside space-y-1.5 leading-relaxed">
+                  <li>
+                    افتح{' '}
+                    <strong className="text-slate-900 dark:text-slate-100">
+                      Meta Business Settings ← Users ← System Users
+                    </strong>{' '}
+                    وأنشئ مستخدم نظام (System User) وامنحه صلاحية إدارة صفحتك (
+                    <code className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">
+                      {fbStatus?.pageId || FACEBOOK_PAGE_ID}
+                    </code>
+                    )، ثم اضغط{' '}
+                    <strong className="text-slate-900 dark:text-slate-100">
+                      Generate New Token
+                    </strong>{' '}
+                    واختر صلاحية{' '}
+                    <code className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">
+                      Never
+                    </code>{' '}
+                    مع الصلاحيتين{' '}
+                    <code className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">
+                      pages_messaging
+                    </code>{' '}
+                    و{' '}
+                    <code className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1 py-0.5 rounded">
+                      pages_read_engagement
+                    </code>
+                    .
+                  </li>
+                  <li>
+                    حدّث قيمة المتغير{' '}
+                    <code className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-1.5 py-0.5 rounded font-semibold">
+                      FB_PAGE_ACCESS_TOKEN
+                    </code>{' '}
+                    في إعدادات الأسرار (<strong>Settings → Secrets</strong> في المنصة أو{' '}
+                    <strong>Environment Variables</strong> في Vercel مع عمل Redeploy).
+                  </li>
+                  <li>
+                    بعد الحفظ، اضغط زر{' '}
+                    <strong className="text-slate-900 dark:text-slate-100">
+                      «مزامنة الرسائل»
+                    </strong>{' '}
+                    أعلاه لاستئناف استقبال الرسائل والرد المباشر فوراً.
+                  </li>
+                </ol>
+
+                <div className="flex flex-wrap items-center gap-2 pt-1">
+                  <a
+                    href="https://business.facebook.com/settings/system-users"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 dark:bg-slate-100 dark:text-slate-950 dark:hover:bg-white rounded-lg transition-colors"
+                  >
+                    <span>فتح System Users (رمز دائم)</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                  <a
+                    href="https://developers.facebook.com/apps/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-700 dark:text-slate-200 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 rounded-lg transition-colors"
+                  >
+                    <span>Meta for Developers</span>
+                    <ExternalLink className="w-3.5 h-3.5" />
+                  </a>
+                  <span className="text-[11px] text-slate-500 dark:text-slate-400">
+                    ملاحظة: طلبات الموقع والتسجيل اليدوي تعمل بشكل طبيعي دون تأثر.
+                  </span>
+                </div>
+              </div>
+            )}
+
+            {syncErrorInfo?.rawMessage && (
+              <details className="text-[11px] text-red-700/80 dark:text-red-300/80">
+                <summary className="cursor-pointer select-none hover:underline">
+                  تفاصيل الرسالة التقنية من Meta
+                </summary>
+                <p
+                  dir="ltr"
+                  className="mt-1.5 font-mono bg-red-100/70 dark:bg-red-950/80 border border-red-200/80 dark:border-red-900/70 rounded p-2 text-left break-words"
+                >
+                  {syncErrorInfo.fbCode ? `[Code ${syncErrorInfo.fbCode}${syncErrorInfo.fbSubcode ? ` / Subcode ${syncErrorInfo.fbSubcode}` : ''}] ` : ''}
+                  {syncErrorInfo.rawMessage}
+                </p>
+              </details>
+            )}
           </div>
         )}
 
@@ -281,7 +418,7 @@ export const FacebookInboxView: React.FC<FacebookInboxViewProps> = ({
                 2. متغيرات الربط الآمنة على الخادم (Secrets)
               </p>
               <p className="text-slate-600 dark:text-slate-400 leading-relaxed">
-                لتفعيل المزامنة التلقائية والرد المباشر على عملاء الصفحة دون مغادرة هذه المنصة، أضف المتغيرات التالية في إعدادات الأسرار (Secrets):
+                يُنصح باستخدام <strong>System User Token دائم (Never Expire)</strong> بدلاً من رمز الحساب الشخصي حتى لا يتعطل الربط عند تغيير كلمة مرور فيسبوك، وحفظه في إعدادات الأسرار (Secrets):
               </p>
               <ul
                 className="space-y-1 font-mono text-[11px] text-slate-800 dark:text-slate-200 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3"
@@ -289,7 +426,7 @@ export const FacebookInboxView: React.FC<FacebookInboxViewProps> = ({
               >
                 <li>FB_PAGE_ID={fbStatus?.pageId || FACEBOOK_PAGE_ID}</li>
                 <li>
-                  FB_PAGE_ACCESS_TOKEN={'<'}Page Access Token with pages_messaging{'>'}
+                  FB_PAGE_ACCESS_TOKEN={'<'}Never-Expiring System User Page Token{'>'}
                 </li>
                 <li>FB_VERIFY_TOKEN=aluminum_workshop_webhook_verify</li>
               </ul>
@@ -539,9 +676,40 @@ export const FacebookInboxView: React.FC<FacebookInboxViewProps> = ({
                 className="p-4 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 space-y-2"
               >
                 {replyFeedback && (
-                  <p className="text-xs text-slate-600 dark:text-slate-300">
-                    {replyFeedback}
-                  </p>
+                  <div
+                    className={`p-3 rounded-lg border text-xs space-y-2 ${
+                      replyFeedback.kind === 'success'
+                        ? 'bg-emerald-50 dark:bg-emerald-950/40 border-emerald-200 dark:border-emerald-900 text-emerald-800 dark:text-emerald-200'
+                        : replyFeedback.kind === 'warning'
+                        ? 'bg-amber-50 dark:bg-amber-950/40 border-amber-200 dark:border-amber-900 text-amber-900 dark:text-amber-200'
+                        : 'bg-slate-50 dark:bg-slate-950 border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                    }`}
+                  >
+                    <p className="leading-relaxed">{replyFeedback.text}</p>
+                    {replyFeedback.kind === 'warning' && (
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <a
+                          href={`https://business.facebook.com/latest/inbox/all?asset_id=${encodeURIComponent(
+                            fbStatus?.pageId || FACEBOOK_PAGE_ID
+                          )}`}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 text-[11px] font-semibold bg-slate-900 dark:bg-slate-100 text-white dark:text-slate-950 rounded-md hover:bg-slate-800 dark:hover:bg-white transition-colors"
+                        >
+                          <span>الرد من صندوق Meta Business Suite</span>
+                          <ExternalLink className="w-3 h-3" />
+                        </a>
+                        {replyFeedback.detail && (
+                          <span
+                            dir="ltr"
+                            className="font-mono text-[10px] opacity-80 break-all"
+                          >
+                            {replyFeedback.detail}
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
                 )}
                 <div className="flex items-center gap-2">
                   <input

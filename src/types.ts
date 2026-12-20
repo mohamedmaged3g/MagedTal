@@ -98,6 +98,23 @@ export interface FacebookStatusResponse {
   persistentDbConfigured?: boolean;
 }
 
+export type FacebookSyncErrorCode =
+  | 'token_invalidated'
+  | 'window_expired'
+  | 'app_mode_or_review'
+  | 'permission_error'
+  | 'rate_limit'
+  | 'network_error'
+  | 'unknown';
+
+export interface FacebookSyncErrorInfo {
+  code: FacebookSyncErrorCode;
+  message: string;
+  rawMessage?: string;
+  fbCode?: number;
+  fbSubcode?: number;
+}
+
 export interface AuthSessionStatus {
   authenticated: boolean;
   usingDefaultPassword: boolean;

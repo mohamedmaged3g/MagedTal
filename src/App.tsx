@@ -15,8 +15,15 @@ import { WebsiteView } from './components/WebsiteView.tsx';
 import { WorkspaceView } from './components/WorkspaceView.tsx';
 import { DEFAULT_ESTIMATOR_PRICING, ORDER_STAGES } from './data/tools.ts';
 import {
+  BOOTSTRAPPED_ADMIN_EMAIL,
   auth,
+  deleteWorkshopOrderFromFirestore,
+  isFirebaseAdminUser,
+  loadPublicPricingFromFirestore,
+  loadWorkshopOrdersFromFirestore,
+  savePricingToFirestore,
   saveUserQuoteRecord,
+  saveWorkshopOrderToFirestore,
   signInWithGoogleAccount,
   signOutGoogleAccount,
   subscribeUserQuotes,
@@ -29,6 +36,7 @@ import type {
   EstimatorPricingConfig,
   FacebookInquiry,
   FacebookStatusResponse,
+  FacebookSyncErrorInfo,
   OrderSource,
   OrderStage,
   ProfileCategory,
@@ -93,6 +101,8 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [syncingFb, setSyncingFb] = useState(false);
   const [fbSyncError, setFbSyncError] = useState<string | null>(null);
+  const [fbSyncErrorInfo, setFbSyncErrorInfo] =
+    useState<FacebookSyncErrorInfo | null>(null);
 
   const [orderModalOpen, setOrderModalOpen] = useState(false);
   const [editingOrder, setEditingOrder] = useState<WorkshopOrder | null>(null);
@@ -193,9 +203,11 @@ export default function App() {
           const convData = (await convRes.json()) as {
             inquiries: FacebookInquiry[];
             graphSyncError?: string | null;
+            graphSyncErrorInfo?: FacebookSyncErrorInfo | null;
           };
           setInquiries(convData.inquiries || []);
           setFbSyncError(convData.graphSyncError || null);
+          setFbSyncErrorInfo(convData.graphSyncErrorInfo || null);
         }
       } catch {
         // Keep UI interactive even on transient network errors
@@ -216,19 +228,29 @@ export default function App() {
 
     (async () => {
       try {
-        const [sessionRes, pricingRes] = await Promise.all([
+        const [sessionRes, pricingRes, firestorePricing] = await Promise.all([
           fetch('/api/auth/session', {
             headers: getAuthHeaders(false),
           }),
           fetch('/api/pricing'),
+          loadPublicPricingFromFirestore(),
         ]);
 
+        let serverPricing: EstimatorPricingConfig | null = null;
         if (pricingRes.ok && !cancelled) {
           const pricingData = (await pricingRes.json()) as {
             pricing?: EstimatorPricingConfig;
           };
           if (pricingData.pricing) {
-            setPricingConfig(pricingData.pricing);
+            serverPricing = pricingData.pricing;
+          }
+        }
+
+        if (!cancelled) {
+          if (firestorePricing && (!serverPricing?.updatedAt || (firestorePricing.updatedAt && new Date(firestorePricing.updatedAt).getTime() >= new Date(serverPricing.updatedAt).getTime()))) {
+            setPricingConfig(firestorePricing);
+          } else if (serverPricing) {
+            setPricingConfig(serverPricing);
           }
         }
 
@@ -311,6 +333,67 @@ export default function App() {
     };
   }, []);
 
+  const isFirestoreAdminConnected = Boolean(
+    googleProfile &&
+      auth.currentUser?.emailVerified &&
+      googleProfile.email.toLowerCase() === BOOTSTRAPPED_ADMIN_EMAIL
+  );
+
+  // One-time Firestore cloud sync when admin dashboard is authenticated AND manager is signed in with Google
+  useEffect(() => {
+    if (!authStatus?.authenticated || !isFirestoreAdminConnected) return;
+    let cancelled = false;
+
+    (async () => {
+      try {
+        const cloudOrders = await loadWorkshopOrdersFromFirestore();
+        if (cancelled) return;
+
+        setOrders((currentOrders) => {
+          const mergedMap = new Map<string, WorkshopOrder>();
+          for (const ord of cloudOrders) {
+            mergedMap.set(ord.id, ord);
+          }
+          const toPushToCloud: WorkshopOrder[] = [];
+          for (const ord of currentOrders) {
+            const cloud = mergedMap.get(ord.id);
+            if (!cloud) {
+              mergedMap.set(ord.id, ord);
+              toPushToCloud.push(ord);
+            } else if (
+              new Date(ord.updatedAt).getTime() >
+              new Date(cloud.updatedAt).getTime()
+            ) {
+              mergedMap.set(ord.id, ord);
+              toPushToCloud.push(ord);
+            }
+          }
+
+          if (toPushToCloud.length > 0) {
+            void Promise.all(
+              toPushToCloud.map((ord) =>
+                saveWorkshopOrderToFirestore(ord).catch(() => {})
+              )
+            );
+          }
+
+          const merged = Array.from(mergedMap.values()).sort(
+            (a, b) =>
+              new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+          );
+          saveOrdersBackup(merged);
+          return merged;
+        });
+      } catch {
+        // Keep dashboard interactive if Firestore sync encounters transient network error
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [authStatus?.authenticated, isFirestoreAdminConnected]);
+
   const handleGoogleSignIn = async () => {
     setGoogleAuthLoading(true);
     setGoogleAuthError(null);
@@ -374,6 +457,9 @@ export default function App() {
       throw new Error(data.error || 'تعذر حفظ أسعار المتر');
     }
     setPricingConfig(data.pricing);
+    if (isFirebaseAdminUser()) {
+      void savePricingToFirestore(data.pricing).catch(() => {});
+    }
   };
 
   const handleResetPricing = async () => {
@@ -389,6 +475,9 @@ export default function App() {
       throw new Error(data.error || 'تعذر استعادة الأسعار الافتراضية');
     }
     setPricingConfig(data.pricing);
+    if (isFirebaseAdminUser()) {
+      void savePricingToFirestore(data.pricing).catch(() => {});
+    }
   };
 
   const handleChangeAdminPassword = async (payload: {
@@ -513,6 +602,9 @@ export default function App() {
         saveOrdersBackup(next);
         return next;
       });
+      if (isFirebaseAdminUser()) {
+        void saveWorkshopOrderToFirestore(data.order).catch(() => {});
+      }
     } else {
       const res = await fetch('/api/orders', {
         method: 'POST',
@@ -531,6 +623,9 @@ export default function App() {
         saveOrdersBackup(next);
         return next;
       });
+      if (isFirebaseAdminUser()) {
+        void saveWorkshopOrderToFirestore(data.order).catch(() => {});
+      }
       if (payload.linkedInquiryId) {
         setInquiries((prev) =>
           prev.map((inq) =>
@@ -560,6 +655,9 @@ export default function App() {
         saveOrdersBackup(next);
         return next;
       });
+      if (isFirebaseAdminUser()) {
+        void saveWorkshopOrderToFirestore(data.order).catch(() => {});
+      }
     }
   };
 
@@ -574,12 +672,16 @@ export default function App() {
         saveOrdersBackup(next);
         return next;
       });
+      if (isFirebaseAdminUser()) {
+        void deleteWorkshopOrderFromFirestore(orderId).catch(() => {});
+      }
     }
   };
 
   const handleSyncFacebook = async () => {
     setSyncingFb(true);
     setFbSyncError(null);
+    setFbSyncErrorInfo(null);
     try {
       const res = await fetch('/api/facebook/conversations', {
         headers: getAuthHeaders(false),
@@ -587,13 +689,19 @@ export default function App() {
       const data = (await res.json()) as {
         inquiries: FacebookInquiry[];
         graphSyncError?: string | null;
+        graphSyncErrorInfo?: FacebookSyncErrorInfo | null;
       };
       if (res.ok) {
         setInquiries(data.inquiries || []);
         setFbSyncError(data.graphSyncError || null);
+        setFbSyncErrorInfo(data.graphSyncErrorInfo || null);
       }
     } catch {
       setFbSyncError('تعذر الاتصال بالخادم لمزامنة الرسائل');
+      setFbSyncErrorInfo({
+        code: 'network_error',
+        message: 'تعذر الاتصال بالخادم لمزامنة الرسائل',
+      });
     } finally {
       setSyncingFb(false);
     }
@@ -651,6 +759,8 @@ export default function App() {
       inquiry?: FacebookInquiry;
       sentViaGraphApi?: boolean;
       graphWarning?: string;
+      graphWarningDetail?: string;
+      graphWarningCode?: string;
       error?: string;
     };
     if (!res.ok || !data.inquiry) {
@@ -662,6 +772,8 @@ export default function App() {
     return {
       sentViaGraphApi: data.sentViaGraphApi,
       graphWarning: data.graphWarning,
+      graphWarningDetail: data.graphWarningDetail,
+      graphWarningCode: data.graphWarningCode,
     };
   };
 
@@ -896,6 +1008,9 @@ export default function App() {
                   inquiries={inquiries}
                   fbStatus={fbStatus}
                   authStatus={authStatus}
+                  firestoreCloudActive={isFirestoreAdminConnected}
+                  cloudSyncLoading={googleAuthLoading}
+                  onEnableCloudSync={handleGoogleSignIn}
                   onOpenTool={handleOpenTool}
                   onSelectTab={setActiveTab}
                   onNewOrder={handleOpenNewOrder}
@@ -917,6 +1032,7 @@ export default function App() {
                   fbStatus={fbStatus}
                   syncing={syncingFb}
                   syncError={fbSyncError}
+                  syncErrorInfo={fbSyncErrorInfo}
                   onSync={handleSyncFacebook}
                   onCreateInquiry={handleCreateInquiry}
                   onSendReply={handleSendReply}

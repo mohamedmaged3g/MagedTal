@@ -9,6 +9,7 @@ import type {
   EstimatorPricingConfig,
   FacebookInquiry,
   FacebookMessage,
+  FacebookSyncErrorInfo,
   OrderSource,
   OrderStage,
   ProfileCategory,
@@ -17,11 +18,6 @@ import type {
 } from '../src/types.ts';
 
 dotenv.config();
-
-const FB_PAGE_ID = process.env.FB_PAGE_ID || '61596916040640';
-const FB_PAGE_URL = `https://www.facebook.com/profile.php?id=${FB_PAGE_ID}`;
-const FB_VERIFY_TOKEN =
-  process.env.FB_VERIFY_TOKEN || 'aluminum_workshop_webhook_verify';
 
 function stripBidiAndTrim(value: string): string {
   return value.replace(/[\u200B-\u200F\u202A-\u202E\uFEFF]/g, '').trim();
@@ -39,6 +35,158 @@ function resolveEnvPassword(raw: string | undefined): string {
   return cleaned;
 }
 
+function resolveFacebookAccessToken(): string {
+  return resolveEnvPassword(process.env.FB_PAGE_ACCESS_TOKEN);
+}
+
+let cachedPageToken: {
+  sourceToken: string;
+  pageToken: string;
+  resolvedAt: number;
+} | null = null;
+const PAGE_TOKEN_CACHE_TTL_MS = 15 * 60 * 1000;
+
+async function resolveEffectivePageAccessToken(rawToken: string): Promise<string> {
+  if (!rawToken) return '';
+  if (
+    cachedPageToken &&
+    cachedPageToken.sourceToken === rawToken &&
+    Date.now() - cachedPageToken.resolvedAt < PAGE_TOKEN_CACHE_TTL_MS
+  ) {
+    return cachedPageToken.pageToken;
+  }
+
+  try {
+    const res = await fetch(
+      `https://graph.facebook.com/v21.0/${encodeURIComponent(
+        FB_PAGE_ID
+      )}?fields=access_token&access_token=${encodeURIComponent(rawToken)}`
+    );
+    if (res.ok) {
+      const data = (await res.json()) as { access_token?: string };
+      if (typeof data.access_token === 'string' && data.access_token.trim()) {
+        const derived = data.access_token.trim();
+        cachedPageToken = {
+          sourceToken: rawToken,
+          pageToken: derived,
+          resolvedAt: Date.now(),
+        };
+        return derived;
+      }
+    }
+  } catch {
+    // Fall back to rawToken if exchange check encounters a transient error
+  }
+
+  return rawToken;
+}
+
+function classifyMetaGraphError(error?: {
+  message?: string;
+  code?: number;
+  error_subcode?: number;
+}): FacebookSyncErrorInfo {
+  const rawMessage = (error?.message || '').trim();
+  const fbCode = typeof error?.code === 'number' ? error.code : undefined;
+  const fbSubcode =
+    typeof error?.error_subcode === 'number' ? error.error_subcode : undefined;
+
+  if (
+    fbCode === 190 ||
+    /error validating access token|session has been invalidated|session has expired|invalid oauth access token/i.test(
+      rawMessage
+    )
+  ) {
+    return {
+      code: 'token_invalidated',
+      message:
+        'انتهت صلاحية رمز الوصول لصفحة فيسبوك (FB_PAGE_ACCESS_TOKEN) لأن كلمة مرور حساب فيسبوك تغيّرت أو قامت Meta بتحديث الجلسة لأسباب أمنية.',
+      rawMessage: rawMessage || undefined,
+      fbCode,
+      fbSubcode,
+    };
+  }
+
+  if (
+    fbSubcode === 2018278 ||
+    fbSubcode === 2018065 ||
+    /outside of allowed window|outside the allowed window|24[\s-]*hour/i.test(
+      rawMessage
+    )
+  ) {
+    return {
+      code: 'window_expired',
+      message:
+        'مضى أكثر من 24 ساعة على آخر رسالة من العميل (نافذة المراسلة المسموحة في ماسنجر). لا يسمح فيسبوك بإرسال رد عبر API بعد انتهاء الـ 24 ساعة؛ يمكنك الرد مباشرة من صندوق رسائل Meta Business Suite.',
+      rawMessage: rawMessage || undefined,
+      fbCode,
+      fbSubcode,
+    };
+  }
+
+  if (
+    /advanced access|app review|development mode|does not have the capability|not allowed to send|cannot be sent to this user/i.test(
+      rawMessage
+    )
+  ) {
+    return {
+      code: 'app_mode_or_review',
+      message:
+        'تطبيق فيسبوك في وضع التطوير (Development Mode) أو لم يحصل بعد على صلاحية Advanced Access لـ pages_messaging. يمكنك الرد على حسابات المسؤولين والمختبرين فقط حتى يتم تحويل التطبيق إلى Live Mode ومراجعة الصلاحية.',
+      rawMessage: rawMessage || undefined,
+      fbCode,
+      fbSubcode,
+    };
+  }
+
+  if (
+    fbCode === 10 ||
+    fbCode === 200 ||
+    fbCode === 294 ||
+    /permissions? error|requires? .* permission/i.test(rawMessage)
+  ) {
+    return {
+      code: 'permission_error',
+      message:
+        'رفض فيسبوك الإرسال بسبب الصلاحيات أو قيود التطبيق (تأكد من تفعيل صلاحية pages_messaging على الرمز، وأن التطبيق في وضع Live Mode أو العميل ضمن مختبري التطبيق، وأن آخر رسالة خلال 24 ساعة).',
+      rawMessage: rawMessage || undefined,
+      fbCode,
+      fbSubcode,
+    };
+  }
+
+  if (
+    fbCode === 4 ||
+    fbCode === 17 ||
+    fbCode === 613 ||
+    /rate limit|too many calls/i.test(rawMessage)
+  ) {
+    return {
+      code: 'rate_limit',
+      message:
+        'تم تجاوز حد الطلبات المؤقت من Meta Graph API. يرجى الانتظار عدة دقائق ثم إعادة المحاولة.',
+      rawMessage: rawMessage || undefined,
+      fbCode,
+      fbSubcode,
+    };
+  }
+
+  return {
+    code: 'unknown',
+    message: rawMessage || 'تعذر المزامنة مع Meta Graph API.',
+    rawMessage: rawMessage || undefined,
+    fbCode,
+    fbSubcode,
+  };
+}
+
+const FB_PAGE_ID =
+  resolveEnvPassword(process.env.FB_PAGE_ID) || '61596916040640';
+const FB_PAGE_URL = `https://www.facebook.com/profile.php?id=${FB_PAGE_ID}`;
+const FB_VERIFY_TOKEN =
+  resolveEnvPassword(process.env.FB_VERIFY_TOKEN) ||
+  'aluminum_workshop_webhook_verify';
+
 const DEFAULT_ADMIN_PASSWORD = 'MagedTal@2026';
 const CONFIGURED_ADMIN_PASSWORD = resolveEnvPassword(process.env.ADMIN_PASSWORD);
 const ADMIN_PASSWORD = CONFIGURED_ADMIN_PASSWORD || DEFAULT_ADMIN_PASSWORD;
@@ -52,21 +200,42 @@ const SESSION_SECRET =
 const SESSION_COOKIE_NAME = 'magedtal_admin_session';
 const SESSION_TTL_MS = 1000 * 60 * 60 * 24 * 7; // 7 days
 
-const REDIS_REST_URL = (
-  process.env.UPSTASH_REDIS_REST_URL ||
-  process.env.KV_REST_API_URL ||
-  ''
-)
-  .trim()
-  .replace(/\/$/, '');
-const REDIS_REST_TOKEN = (
-  process.env.UPSTASH_REDIS_REST_TOKEN ||
-  process.env.KV_REST_API_TOKEN ||
-  ''
-).trim();
-const PERSISTENT_DB_CONFIGURED = Boolean(
-  /^https:\/\/.+/i.test(REDIS_REST_URL) && REDIS_REST_TOKEN
-);
+function resolveRedisConfig(): { url: string; token: string } {
+  const directPairs: Array<[string | undefined, string | undefined]> = [
+    [process.env.UPSTASH_REDIS_REST_URL, process.env.UPSTASH_REDIS_REST_TOKEN],
+    [process.env.KV_REST_API_URL, process.env.KV_REST_API_TOKEN],
+    [process.env.STORAGE_REST_API_URL, process.env.STORAGE_REST_API_TOKEN],
+    [process.env.REDIS_REST_URL, process.env.REDIS_REST_TOKEN],
+  ];
+
+  for (const [rawUrl, rawToken] of directPairs) {
+    const url = resolveEnvPassword(rawUrl).replace(/\/$/, '');
+    const token = resolveEnvPassword(rawToken);
+    if (/^https:\/\/.+/i.test(url) && token) {
+      return { url, token };
+    }
+  }
+
+  // Also detect custom Vercel Marketplace prefixes (e.g. STORAGE_KV_REST_API_URL)
+  for (const [key, val] of Object.entries(process.env)) {
+    if (!val) continue;
+    const match = key.match(/^([A-Z0-9_]+?)_(REDIS_REST|KV_REST_API)_URL$/);
+    if (!match) continue;
+    const tokenKey = `${match[1]}_${match[2]}_TOKEN`;
+    const url = resolveEnvPassword(val).replace(/\/$/, '');
+    const token = resolveEnvPassword(process.env[tokenKey]);
+    if (/^https:\/\/.+/i.test(url) && token) {
+      return { url, token };
+    }
+  }
+
+  return { url: '', token: '' };
+}
+
+const REDIS_CONFIG = resolveRedisConfig();
+const REDIS_REST_URL = REDIS_CONFIG.url;
+const REDIS_REST_TOKEN = REDIS_CONFIG.token;
+const PERSISTENT_DB_CONFIGURED = Boolean(REDIS_REST_URL && REDIS_REST_TOKEN);
 const REDIS_STORE_KEY = 'magedtal:workshop:store:v1';
 
 const DATA_DIR = process.env.VERCEL
@@ -282,7 +451,11 @@ async function loadStore(): Promise<StoreData> {
       if (res.ok) {
         const json = (await res.json()) as { result?: string | null };
         if (typeof json.result === 'string' && json.result.length > 0) {
-          return normalizeStore(JSON.parse(json.result));
+          let parsed: unknown = JSON.parse(json.result);
+          if (typeof parsed === 'string') {
+            parsed = JSON.parse(parsed);
+          }
+          return normalizeStore(parsed);
         }
         const seed = readLocalStore();
         await saveStore(seed);
@@ -299,17 +472,14 @@ async function saveStore(data: StoreData): Promise<void> {
   writeLocalStore(data);
   if (PERSISTENT_DB_CONFIGURED) {
     try {
-      await fetch(
-        `${REDIS_REST_URL}/set/${encodeURIComponent(REDIS_STORE_KEY)}`,
-        {
-          method: 'POST',
-          headers: {
-            Authorization: `Bearer ${REDIS_REST_TOKEN}`,
-            'Content-Type': 'application/json',
-          },
-          body: JSON.stringify(JSON.stringify(data)),
-        }
-      );
+      await fetch(REDIS_REST_URL, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${REDIS_REST_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(['SET', REDIS_STORE_KEY, JSON.stringify(data)]),
+      });
     } catch {
       // Fallback already persisted locally
     }
@@ -1007,8 +1177,8 @@ export function createApiApp(): Express {
       pageId: FB_PAGE_ID,
       pageUrl: FB_PAGE_URL,
       webhookUrl: `${baseUrl}/api/facebook/webhook`,
-      graphApiConfigured: Boolean(process.env.FB_PAGE_ACCESS_TOKEN),
-      verifyTokenConfigured: Boolean(process.env.FB_VERIFY_TOKEN),
+      graphApiConfigured: Boolean(resolveFacebookAccessToken()),
+      verifyTokenConfigured: Boolean(resolveEnvPassword(process.env.FB_VERIFY_TOKEN)),
       persistentDbConfigured: PERSISTENT_DB_CONFIGURED,
     });
   });
@@ -1047,7 +1217,10 @@ export function createApiApp(): Express {
     }
 
     const store = await loadStore();
-    const accessToken = process.env.FB_PAGE_ACCESS_TOKEN;
+    const rawAccessToken = resolveFacebookAccessToken();
+    const accessToken = rawAccessToken
+      ? await resolveEffectivePageAccessToken(rawAccessToken)
+      : '';
 
     for (const entry of body.entry || []) {
       for (const event of entry.messaging || []) {
@@ -1101,14 +1274,18 @@ export function createApiApp(): Express {
   // Fetch & Sync Conversations (Admin Protected)
   app.get('/api/facebook/conversations', requireAdmin, async (_req: Request, res: Response) => {
     const store = await loadStore();
-    const accessToken = process.env.FB_PAGE_ACCESS_TOKEN;
+    const rawAccessToken = resolveFacebookAccessToken();
+    const accessToken = rawAccessToken
+      ? await resolveEffectivePageAccessToken(rawAccessToken)
+      : '';
     let graphSyncError: string | null = null;
+    let graphSyncErrorInfo: FacebookSyncErrorInfo | null = null;
 
     if (accessToken) {
       try {
         const url = `https://graph.facebook.com/v21.0/${encodeURIComponent(
           FB_PAGE_ID
-        )}/conversations?fields=id,updated_time,participants,messages.limit(20){id,message,from,created_time}&limit=25&access_token=${encodeURIComponent(
+        )}/conversations?fields=id,updated_time,participants,messages.limit(20){id,message,from,created_time,attachments{mime_type,name}}&limit=25&access_token=${encodeURIComponent(
           accessToken
         )}`;
         const apiRes = await fetch(url);
@@ -1123,15 +1300,18 @@ export function createApiApp(): Express {
                 message?: string;
                 from?: { id: string; name?: string };
                 created_time: string;
+                attachments?: {
+                  data?: Array<{ mime_type?: string; name?: string }>;
+                };
               }>;
             };
           }>;
-          error?: { message?: string };
+          error?: { message?: string; code?: number; error_subcode?: number };
         };
 
         if (!apiRes.ok || payload.error) {
-          graphSyncError =
-            payload.error?.message || 'تعذر المزامنة مع Meta Graph API';
+          graphSyncErrorInfo = classifyMetaGraphError(payload.error);
+          graphSyncError = graphSyncErrorInfo.message;
         } else if (Array.isArray(payload.data)) {
           for (const conv of payload.data) {
             const customerParticipant = conv.participants?.data?.find(
@@ -1145,15 +1325,30 @@ export function createApiApp(): Express {
             const mappedMessages: FacebookMessage[] = (
               conv.messages?.data || []
             )
-              .filter((m) => Boolean(m.message))
-              .map((m) => ({
-                id: m.id,
-                sender: (m.from?.id === FB_PAGE_ID ? 'page' : 'customer') as
-                  | 'page'
-                  | 'customer',
-                text: m.message || '',
-                timestamp: m.created_time,
-              }))
+              .map((m) => {
+                const text = (m.message || '').trim();
+                const attCount = m.attachments?.data?.length || 0;
+                const firstAtt = m.attachments?.data?.[0];
+                const fallbackAttLabel =
+                  attCount > 0
+                    ? firstAtt?.mime_type?.startsWith('image/')
+                      ? '[صورة مرسلة عبر ماسنجر]'
+                      : firstAtt?.name
+                      ? `[مرفق: ${firstAtt.name}]`
+                      : '[مرفق مرسل عبر ماسنجر]'
+                    : '';
+                const resolvedText = text || fallbackAttLabel;
+                if (!resolvedText) return null;
+                return {
+                  id: m.id,
+                  sender: (m.from?.id === FB_PAGE_ID ? 'page' : 'customer') as
+                    | 'page'
+                    | 'customer',
+                  text: resolvedText,
+                  timestamp: m.created_time,
+                };
+              })
+              .filter((m): m is FacebookMessage => m !== null)
               .sort(
                 (a, b) =>
                   new Date(a.timestamp).getTime() -
@@ -1202,8 +1397,14 @@ export function createApiApp(): Express {
           await saveStore(store);
         }
       } catch (err) {
-        graphSyncError =
+        const rawMessage =
           err instanceof Error ? err.message : 'خطأ في الاتصال بخوادم فيسبوك';
+        graphSyncErrorInfo = {
+          code: 'network_error',
+          message: 'تعذر الاتصال بخوادم Meta Graph API حالياً، يرجى المحاولة بعد لحظات.',
+          rawMessage,
+        };
+        graphSyncError = graphSyncErrorInfo.message;
       }
     }
 
@@ -1216,6 +1417,7 @@ export function createApiApp(): Express {
       inquiries: sorted,
       graphApiConfigured: Boolean(accessToken),
       graphSyncError,
+      graphSyncErrorInfo,
     });
   });
 
@@ -1383,38 +1585,76 @@ export function createApiApp(): Express {
     }
 
     const inquiry = store.inquiries[idx];
-    const accessToken = process.env.FB_PAGE_ACCESS_TOKEN;
+    const rawAccessToken = resolveFacebookAccessToken();
+    const accessToken = rawAccessToken
+      ? await resolveEffectivePageAccessToken(rawAccessToken)
+      : '';
     let sentViaGraphApi = false;
     let graphWarning: string | undefined;
+    let graphWarningDetail: string | undefined;
+    let graphWarningCode: FacebookSyncErrorInfo['code'] | undefined;
 
     if (accessToken && inquiry.psid) {
-      try {
-        const sendRes = await fetch(
-          `https://graph.facebook.com/v21.0/me/messages?access_token=${encodeURIComponent(
-            accessToken
-          )}`,
-          {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-              messaging_type: 'RESPONSE',
-              recipient: { id: inquiry.psid },
-              message: { text: text.trim() },
-            }),
-          }
-        );
+      const sendEndpoint = `https://graph.facebook.com/v21.0/${encodeURIComponent(
+        FB_PAGE_ID
+      )}/messages?access_token=${encodeURIComponent(accessToken)}`;
+
+      const postMessengerMessage = async (
+        payloadBody: Record<string, unknown>
+      ) => {
+        const sendRes = await fetch(sendEndpoint, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(payloadBody),
+        });
         const sendPayload = (await sendRes.json()) as {
-          error?: { message?: string };
+          error?: { message?: string; code?: number; error_subcode?: number };
         };
-        if (sendRes.ok && !sendPayload.error) {
+        return { ok: sendRes.ok && !sendPayload.error, error: sendPayload.error };
+      };
+
+      try {
+        let attempt = await postMessengerMessage({
+          messaging_type: 'RESPONSE',
+          recipient: { id: inquiry.psid },
+          message: { text: text.trim() },
+        });
+
+        // If outside the standard 24-hour window, try HUMAN_AGENT tag (7-day window if enabled)
+        if (
+          !attempt.ok &&
+          (attempt.error?.error_subcode === 2018278 ||
+            attempt.error?.error_subcode === 2018065)
+        ) {
+          const retry = await postMessengerMessage({
+            messaging_type: 'MESSAGE_TAG',
+            tag: 'HUMAN_AGENT',
+            recipient: { id: inquiry.psid },
+            message: { text: text.trim() },
+          });
+          if (retry.ok) {
+            attempt = retry;
+          }
+        }
+
+        if (attempt.ok) {
           sentViaGraphApi = true;
         } else {
-          graphWarning =
-            sendPayload.error?.message ||
-            'تم حفظ الرد محلياً وتعذر إرساله عبر Meta API';
+          const classified = classifyMetaGraphError(attempt.error);
+          graphWarning = `تم حفظ الرد محلياً، لكن تعذر إرساله على ماسنجر: ${classified.message}`;
+          graphWarningCode = classified.code;
+          if (classified.rawMessage) {
+            const codePrefix = classified.fbCode
+              ? `[Code ${classified.fbCode}${
+                  classified.fbSubcode ? ` / Subcode ${classified.fbSubcode}` : ''
+                }] `
+              : '';
+            graphWarningDetail = `${codePrefix}${classified.rawMessage}`;
+          }
         }
       } catch {
         graphWarning = 'تم حفظ الرد محلياً وتعذر الاتصال بـ Meta Graph API';
+        graphWarningCode = 'network_error';
       }
     }
 
@@ -1432,7 +1672,13 @@ export function createApiApp(): Express {
 
     store.inquiries[idx] = inquiry;
     await saveStore(store);
-    res.json({ inquiry, sentViaGraphApi, graphWarning });
+    res.json({
+      inquiry,
+      sentViaGraphApi,
+      graphWarning,
+      graphWarningDetail,
+      graphWarningCode,
+    });
   });
 
   app.delete('/api/facebook/inquiries/:id', requireAdmin, async (req: Request, res: Response) => {

@@ -125,6 +125,137 @@
         }
       },
       "required": ["uid", "email", "createdAt"]
+    },
+    "WorkshopOrderDoc": {
+      "title": "WorkshopOrderDoc",
+      "description": "Admin-managed workshop production order stored permanently in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "code": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 32,
+          "pattern": "^[A-Z0-9_\\-]+$"
+        },
+        "clientName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "clientPhone": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "source": {
+          "type": "string",
+          "enum": ["facebook", "shop", "direct"]
+        },
+        "profileType": {
+          "type": "string",
+          "enum": ["aluminum", "upvc"]
+        },
+        "profileSystem": {
+          "type": "string",
+          "maxLength": 120
+        },
+        "projectType": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "stage": {
+          "type": "string",
+          "enum": ["design_3d", "takhseem", "costing", "fabrication", "delivery"]
+        },
+        "dimensionsNote": {
+          "type": "string",
+          "maxLength": 1000
+        },
+        "totalCost": {
+          "type": "number"
+        },
+        "paidDeposit": {
+          "type": "number"
+        },
+        "activeToolId": {
+          "type": "string",
+          "enum": [
+            "takhseem-pro",
+            "kitchen-workshop",
+            "kitchen-3d-studio",
+            "workshop-manager",
+            "shop-manager"
+          ]
+        },
+        "linkedInquiryId": {
+          "type": "string",
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "code",
+        "clientName",
+        "clientPhone",
+        "source",
+        "profileType",
+        "projectType",
+        "stage",
+        "dimensionsNote",
+        "totalCost",
+        "paidDeposit",
+        "activeToolId",
+        "createdAtIso",
+        "updatedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "WorkshopPricingDoc": {
+      "title": "WorkshopPricingDoc",
+      "description": "Publicly readable, admin-writable meter pricing configuration for the website estimator.",
+      "type": "object",
+      "properties": {
+        "settingId": {
+          "type": "string",
+          "enum": ["pricing"]
+        },
+        "premiumIncreasePercent": {
+          "type": "number"
+        },
+        "items": {
+          "type": "array",
+          "description": "Bounded list of up to 20 meter pricing category entries"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["settingId", "premiumIncreasePercent", "items", "updatedAt"]
     }
   },
   "firestore": {
@@ -139,6 +270,14 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "#/entities/AdminMember" },
       "description": "Protected admin membership documents readable/writable only by verified admins."
+    },
+    "/workshop_orders/{orderId}": {
+      "schema": { "$ref": "#/entities/WorkshopOrderDoc" },
+      "description": "Admin-only persistent workshop production orders synced to Firestore."
+    },
+    "/workshop_settings/{settingId}": {
+      "schema": { "$ref": "#/entities/WorkshopPricingDoc" },
+      "description": "Publicly readable estimator meter pricing config (settingId == 'pricing'), writable strictly by verified admins."
     }
   }
 }
