@@ -3,7 +3,10 @@ import dotenv from 'dotenv';
 import express, { Express, NextFunction, Request, Response } from 'express';
 import fs from 'node:fs';
 import path from 'node:path';
-import { DEFAULT_ESTIMATOR_PRICING } from '../src/data/tools.ts';
+import {
+  DEFAULT_ESTIMATOR_PRICING,
+  DEFAULT_PORTFOLIO_ITEMS,
+} from '../src/data/tools.ts';
 import type {
   EstimatorOption,
   EstimatorPricingConfig,
@@ -12,6 +15,8 @@ import type {
   FacebookSyncErrorInfo,
   OrderSource,
   OrderStage,
+  PortfolioCategory,
+  PortfolioItem,
   ProfileCategory,
   ToolId,
   WorkshopOrder,
@@ -370,7 +375,38 @@ interface StoreData {
   nextOrderSeq: number;
   nextQuoteSeq: number;
   pricingConfig?: EstimatorPricingConfig;
+  portfolioItems?: PortfolioItem[];
   adminAuth?: AdminAuthConfig;
+}
+
+function cloneDefaultPortfolio(): PortfolioItem[] {
+  return DEFAULT_PORTFOLIO_ITEMS.map((item) => ({ ...item }));
+}
+
+function isValidPortfolioImageSrc(src: string): boolean {
+  if (!src || src.length > 360_000) return false;
+  if (/^https?:\/\/\S+$/i.test(src) && src.length <= 1000) return true;
+  if (/^\/(src\/assets|assets)\/[a-zA-Z0-9_./-]+$/.test(src) && src.length <= 400) {
+    return true;
+  }
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(src)) {
+    return true;
+  }
+  return false;
+}
+
+function normalizePortfolioFilter(raw: unknown): PortfolioCategory {
+  if (raw === 'kitchens' || raw === 'windows' || raw === 'facades') {
+    return raw;
+  }
+  return 'kitchens';
+}
+
+function getPortfolioList(store: StoreData): PortfolioItem[] {
+  if (Array.isArray(store.portfolioItems)) {
+    return store.portfolioItems;
+  }
+  return cloneDefaultPortfolio();
 }
 
 function cloneDefaultPricing(): EstimatorPricingConfig {
@@ -1105,6 +1141,155 @@ export function createApiApp(): Express {
     store.pricingConfig = resetConfig;
     await saveStore(store);
     res.json({ pricing: resetConfig });
+  });
+
+  // --- Portfolio Gallery Management API (Public Read, Admin Write) ---
+  app.get('/api/portfolio', async (_req: Request, res: Response) => {
+    const store = await loadStore();
+    res.json({ items: getPortfolioList(store) });
+  });
+
+  app.post('/api/portfolio', requireAdmin, async (req: Request, res: Response) => {
+    const body = req.body as Partial<PortfolioItem>;
+    const title = typeof body.title === 'string' ? body.title.trim() : '';
+    const category = typeof body.category === 'string' ? body.category.trim() : '';
+    const specs = typeof body.specs === 'string' ? body.specs.trim() : '';
+    const details = typeof body.details === 'string' ? body.details.trim() : '';
+    const image = typeof body.image === 'string' ? body.image.trim() : '';
+    const formInterest =
+      typeof body.formInterest === 'string' && body.formInterest.trim()
+        ? body.formInterest.trim()
+        : category || title;
+    const filter = normalizePortfolioFilter(body.filter);
+
+    if (!title || title.length > 140) {
+      res.status(400).json({ error: 'عنوان المشروع مطلوب (بحد أقصى 140 حرف).' });
+      return;
+    }
+    if (!category || category.length > 80) {
+      res.status(400).json({ error: 'تصنيف العمل مطلوب.' });
+      return;
+    }
+    if (!isValidPortfolioImageSrc(image)) {
+      res.status(400).json({
+        error: 'يرجى رفع صورة صالحة (JPG / PNG / WebP) أو إدخال رابط صورة https:// صحيح.',
+      });
+      return;
+    }
+
+    const store = await loadStore();
+    const current = getPortfolioList(store);
+    if (current.length >= 40) {
+      res.status(400).json({ error: 'تم الوصول للحد الأقصى لعدد أعمال المعرض (40 عمل).' });
+      return;
+    }
+
+    const newItem: PortfolioItem = {
+      id: createId('proj'),
+      filter,
+      title,
+      category,
+      formInterest: formInterest.slice(0, 120),
+      specs: specs.slice(0, 200),
+      details: details.slice(0, 600),
+      image,
+      alt: (typeof body.alt === 'string' && body.alt.trim() ? body.alt.trim() : title).slice(0, 160),
+      updatedAt: new Date().toISOString(),
+    };
+
+    store.portfolioItems = [newItem, ...current];
+    await saveStore(store);
+    res.status(201).json({ item: newItem, items: store.portfolioItems });
+  });
+
+  app.put('/api/portfolio/:id', requireAdmin, async (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const store = await loadStore();
+    const current = getPortfolioList(store);
+    const idx = current.findIndex((p) => p.id === id);
+    if (idx === -1) {
+      res.status(404).json({ error: 'المشروع غير موجود في المعرض.' });
+      return;
+    }
+
+    const body = req.body as Partial<PortfolioItem>;
+    const existing = current[idx];
+    const title =
+      typeof body.title === 'string' ? body.title.trim() : existing.title;
+    const category =
+      typeof body.category === 'string' ? body.category.trim() : existing.category;
+    const specs =
+      typeof body.specs === 'string' ? body.specs.trim() : existing.specs;
+    const details =
+      typeof body.details === 'string' ? body.details.trim() : existing.details;
+    const image =
+      typeof body.image === 'string' && body.image.trim()
+        ? body.image.trim()
+        : existing.image;
+    const formInterest =
+      typeof body.formInterest === 'string' && body.formInterest.trim()
+        ? body.formInterest.trim()
+        : existing.formInterest;
+    const filter =
+      body.filter !== undefined
+        ? normalizePortfolioFilter(body.filter)
+        : existing.filter;
+
+    if (!title || title.length > 140) {
+      res.status(400).json({ error: 'عنوان المشروع مطلوب (بحد أقصى 140 حرف).' });
+      return;
+    }
+    if (!category || category.length > 80) {
+      res.status(400).json({ error: 'تصنيف العمل مطلوب.' });
+      return;
+    }
+    if (!isValidPortfolioImageSrc(image)) {
+      res.status(400).json({
+        error: 'يرجى اختيار صورة صالحة أو رابط صورة https:// صحيح.',
+      });
+      return;
+    }
+
+    const updated: PortfolioItem = {
+      ...existing,
+      filter,
+      title,
+      category,
+      formInterest: formInterest.slice(0, 120),
+      specs: specs.slice(0, 200),
+      details: details.slice(0, 600),
+      image,
+      alt: (typeof body.alt === 'string' && body.alt.trim() ? body.alt.trim() : title).slice(0, 160),
+      updatedAt: new Date().toISOString(),
+    };
+
+    const nextList = [...current];
+    nextList[idx] = updated;
+    store.portfolioItems = nextList;
+    await saveStore(store);
+    res.json({ item: updated, items: nextList });
+  });
+
+  app.delete('/api/portfolio/:id', requireAdmin, async (req: Request, res: Response) => {
+    const id = String(req.params.id || '').trim();
+    const store = await loadStore();
+    const current = getPortfolioList(store);
+    const nextList = current.filter((p) => p.id !== id);
+    if (nextList.length === current.length) {
+      res.status(404).json({ error: 'المشروع غير موجود.' });
+      return;
+    }
+    store.portfolioItems = nextList;
+    await saveStore(store);
+    res.json({ ok: true, items: nextList });
+  });
+
+  app.post('/api/portfolio/reset', requireAdmin, async (_req: Request, res: Response) => {
+    const store = await loadStore();
+    const defaults = cloneDefaultPortfolio();
+    store.portfolioItems = defaults;
+    await saveStore(store);
+    res.json({ items: defaults });
   });
 
   app.get('/privacy', (_req: Request, res: Response) => {
@@ -1843,6 +2028,158 @@ export function createApiApp(): Express {
     } catch {
       res.status(502).json({
         error: 'تعذر الاتصال بخوادم Meta لنشر المنشور حالياً.',
+      });
+    }
+  });
+
+  // Fetch Comments for a Specific Facebook Page Post (Admin Protected)
+  app.get('/api/facebook/posts/:postId/comments', requireAdmin, async (req: Request, res: Response) => {
+    const postId = String(req.params.postId || '').trim();
+    if (!/^[0-9_]{5,80}$/.test(postId)) {
+      res.status(400).json({ error: 'معرّف المنشور غير صالح.' });
+      return;
+    }
+
+    const rawAccessToken = resolveFacebookAccessToken();
+    const accessToken = rawAccessToken
+      ? await resolveEffectivePageAccessToken(rawAccessToken)
+      : '';
+    if (!accessToken) {
+      res.status(400).json({
+        error: 'رمز الوصول FB_PAGE_ACCESS_TOKEN غير مفعّل على الخادم.',
+      });
+      return;
+    }
+
+    try {
+      const commentsUrl = `https://graph.facebook.com/v21.0/${encodeURIComponent(
+        postId
+      )}/comments?fields=id,message,created_time,from{id,name},like_count,comment_count&order=reverse_chronological&limit=25&access_token=${encodeURIComponent(
+        accessToken
+      )}`;
+      const apiRes = await fetch(commentsUrl);
+      const payload = (await apiRes.json()) as {
+        data?: Array<{
+          id: string;
+          message?: string;
+          created_time?: string;
+          from?: { id?: string; name?: string };
+          like_count?: number;
+          comment_count?: number;
+        }>;
+        error?: { message?: string; code?: number; error_subcode?: number };
+      };
+
+      if (!apiRes.ok || payload.error) {
+        const rawMsg = (payload.error?.message || '').trim();
+        const code = payload.error?.code;
+        if (code === 190) {
+          res.status(400).json({
+            error:
+              'انتهت صلاحية رمز الوصول (FB_PAGE_ACCESS_TOKEN)، يرجى إنشاء رمز جديد من Meta Business.',
+          });
+          return;
+        }
+        res.status(400).json({
+          error:
+            code === 10 || code === 200 || code === 294 || /permission/i.test(rawMsg)
+              ? 'قراءة تعليقات المنشورات تتطلب تفعيل صلاحية pages_read_user_content (و pages_manage_engagement للرد) على رمز مستخدم النظام في Meta Business.'
+              : rawMsg || 'تعذر جلب التعليقات حالياً.',
+        });
+        return;
+      }
+
+      const comments = Array.isArray(payload.data)
+        ? payload.data.map((c) => ({
+            id: c.id,
+            postId,
+            authorId: c.from?.id,
+            authorName: c.from?.name || 'متابع الصفحة',
+            message: (c.message || '').trim(),
+            createdTime: c.created_time || '',
+            likeCount: typeof c.like_count === 'number' ? c.like_count : 0,
+            commentCount: typeof c.comment_count === 'number' ? c.comment_count : 0,
+          }))
+        : [];
+
+      res.json({ comments });
+    } catch {
+      res.status(502).json({
+        error: 'تعذر الاتصال بخوادم Meta لجلب التعليقات حالياً.',
+      });
+    }
+  });
+
+  // Reply to a Facebook Post Comment (Admin Protected)
+  app.post('/api/facebook/comments/:commentId/reply', requireAdmin, async (req: Request, res: Response) => {
+    if (!checkRateLimit(req, 'fb_comment_reply', 25, 15 * 60 * 1000)) {
+      res.status(429).json({
+        error: 'تم تجاوز الحد المؤقت للرد على التعليقات، يرجى الانتظار قليلاً.',
+      });
+      return;
+    }
+
+    const commentId = String(req.params.commentId || '').trim();
+    if (!/^[0-9_]{5,80}$/.test(commentId)) {
+      res.status(400).json({ error: 'معرّف التعليق غير صالح.' });
+      return;
+    }
+
+    const body = req.body as { message?: string };
+    const message = typeof body.message === 'string' ? body.message.trim() : '';
+    if (!message || message.length > 1000) {
+      res.status(400).json({
+        error: 'يرجى كتابة نص الرد على التعليق (بحد أقصى 1000 حرف).',
+      });
+      return;
+    }
+
+    const rawAccessToken = resolveFacebookAccessToken();
+    const accessToken = rawAccessToken
+      ? await resolveEffectivePageAccessToken(rawAccessToken)
+      : '';
+    if (!accessToken) {
+      res.status(400).json({
+        error: 'رمز الوصول FB_PAGE_ACCESS_TOKEN غير مفعّل على الخادم.',
+      });
+      return;
+    }
+
+    try {
+      const params = new URLSearchParams();
+      params.set('message', message);
+      params.set('access_token', accessToken);
+
+      const replyRes = await fetch(
+        `https://graph.facebook.com/v21.0/${encodeURIComponent(commentId)}/comments`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+          body: params.toString(),
+        }
+      );
+
+      const payload = (await replyRes.json()) as {
+        id?: string;
+        error?: { message?: string; code?: number; error_subcode?: number };
+      };
+
+      if (!replyRes.ok || payload.error || !payload.id) {
+        const rawMsg = (payload.error?.message || '').trim();
+        const code = payload.error?.code;
+        res.status(400).json({
+          error:
+            code === 10 || code === 200 || code === 294 || /permission/i.test(rawMsg)
+              ? 'الرد المباشر على التعليقات يتطلب تفعيل صلاحية pages_manage_engagement على رمز الوصول في Meta Business.'
+              : rawMsg || 'تعذر إرسال الرد على التعليق حالياً.',
+        });
+        return;
+      }
+
+      res.status(201).json({ ok: true, id: payload.id });
+    } catch {
+      res.status(502).json({
+        error: 'تعذر الاتصال بخوادم Meta لإرسال الرد على التعليق.',
       });
     }
   });

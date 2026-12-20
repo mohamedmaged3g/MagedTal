@@ -248,3 +248,53 @@ export const DEFAULT_ESTIMATOR_PRICING: EstimatorPricingConfig = {
   premiumIncreasePercent: 15,
 };
 
+export const DEFAULT_PORTFOLIO_ITEMS: import('../types.ts').PortfolioItem[] = [
+  {
+    id: 'p1',
+    filter: 'kitchens',
+    title: 'مطبخ كلادينج مودرن مع جزيرة وسطية',
+    category: 'مطابخ كلادينج',
+    formInterest: 'مطبخ كلادينج / ألوميتال',
+    specs: 'قطاعات ثقيلة · مفصلات هيدروليك · إضاءة مخفية',
+    details:
+      'تصميم حرف L مع جزيرة عملية، شاسيه ألومنيوم معالج للرطوبة، ومجاري أدراج سوفت كلوز تتحمل الأوزان الثقيلة.',
+    image: '/src/assets/images/hero_aluminum_kitchen_1794999241476.jpg',
+    alt: 'مطبخ ألومنيوم وكلادينج حديث من تنفيذ ورشة ماجدتال',
+  },
+  {
+    id: 'p2',
+    filter: 'facades',
+    title: 'واجهة بلكونة جرار دبل جلاس عازل',
+    category: 'جامبو وتانجو',
+    formInterest: 'تجهيز واجهة أو شقة كاملة',
+    specs: 'زجاج مزدوج 24 مم · عزل صوت وأتربة · كاوتش EPDM',
+    details:
+      'قطاع ثقيل بمسارات حركة سلسة وزجاج دبل جلاس عاكس معالج لعزل الضوضاء وأشعة الشمس في الواجهات المفتوحة.',
+    image: '/src/assets/images/modern_balcony_aluminum_door_1795000004618.jpg',
+    alt: 'باب وشباك بلكونة ألومنيوم جرار دبل جلاس أسود مط',
+  },
+  {
+    id: 'p3',
+    filter: 'windows',
+    title: 'شبابيك PS مفصلية وجرار تشطيب أنودايزد',
+    category: 'شبابيك ألومنيوم',
+    formInterest: 'شبابيك وأبواب ألومنيوم',
+    specs: 'زوايا تجميع 45 درجة · إكسسوارات أصلية · سلك بليسيه',
+    details:
+      'تجميع ميكانيكي محكم للزوايا مع فرشة عزل مزدوجة ومفصلات وسكاكات أصلية ومجرى سلك بليسيه مدمج.',
+    image: '/src/assets/images/aluminum_window_craft_1794999241439.jpg',
+    alt: 'تفاصيل زوايا وتجميع شبابيك ألومنيوم عازلة للصوت والحرارة',
+  },
+  {
+    id: 'p4',
+    filter: 'facades',
+    title: 'خط تقطيع وتخصيم رقمي داخل الورشة',
+    category: 'دقة التصنيع',
+    formInterest: 'تصميم مطبخ 3D ومقايسة',
+    specs: 'قوائم قص رقمية بالملليمتر · فحص جودة قبل التركيب',
+    details:
+      'مراجعة كل قطعة على قوائم التخصيم الآلية قبل خروجها للموقع لضمان سرعة التركيب ودقة المقاسات بدون تعديلات.',
+    image: '/src/assets/images/workshop_precision_fabrication_1794999242742.jpg',
+    alt: 'ورشة تصنيع وتجهيز قطاعات الألومنيوم والمطابخ',
+  },
+];

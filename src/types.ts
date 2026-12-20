@@ -170,4 +170,28 @@ export interface EstimatorPricingConfig {
   updatedAt?: string;
 }
 
+export type PortfolioCategory = 'kitchens' | 'windows' | 'facades';
 
+export interface PortfolioItem {
+  id: string;
+  filter: PortfolioCategory;
+  title: string;
+  category: string;
+  formInterest: string;
+  specs: string;
+  details: string;
+  image: string;
+  alt: string;
+  updatedAt?: string;
+}
+
+export interface FacebookPostComment {
+  id: string;
+  postId: string;
+  authorId?: string;
+  authorName: string;
+  message: string;
+  createdTime: string;
+  likeCount: number;
+  commentCount: number;
+}

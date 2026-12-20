@@ -142,6 +142,29 @@ service cloud.firestore {
         data.updatedAt is timestamp;
     }
 
+    function isValidPortfolioItem(data, itemId) {
+      return data.keys().hasAll([
+          'id', 'filter', 'title', 'category', 'formInterest',
+          'specs', 'details', 'image', 'alt', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'filter', 'title', 'category', 'formInterest',
+          'specs', 'details', 'image', 'alt', 'updatedAtIso', 'createdAt', 'updatedAt'
+        ]) &&
+        data.id is string && data.id == itemId && isValidId(data.id) &&
+        data.filter is string && (data.filter == 'kitchens' || data.filter == 'windows' || data.filter == 'facades') &&
+        data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.category is string && data.category.size() >= 1 && data.category.size() <= 80 &&
+        data.formInterest is string && data.formInterest.size() >= 1 && data.formInterest.size() <= 120 &&
+        data.specs is string && data.specs.size() <= 200 &&
+        data.details is string && data.details.size() <= 600 &&
+        data.image is string && data.image.size() >= 1 && data.image.size() <= 1000 &&
+        data.alt is string && data.alt.size() >= 1 && data.alt.size() <= 160 &&
+        data.updatedAtIso is string && data.updatedAtIso.size() <= 40 &&
+        data.createdAt is timestamp &&
+        data.updatedAt is timestamp;
+    }
+
     // --- Collection: /admins/{adminId} ---
     match /admins/{adminId} {
       allow get: if isVerifiedUser() && isValidId(adminId) && (request.auth.uid == adminId || isAdmin());
@@ -230,6 +253,26 @@ service cloud.firestore {
         incoming().updatedAt == request.time &&
         isAdmin();
       allow delete: if false;
+    }
+
+    // --- Collection: /portfolio_items/{itemId} (Public Website Showcase Read, Admin Write) ---
+    match /portfolio_items/{itemId} {
+      allow get: if isValidId(itemId);
+      allow list: if request.query.limit != null && request.query.limit <= 50;
+      allow create: if isVerifiedUser() &&
+        isValidId(itemId) &&
+        isValidPortfolioItem(incoming(), itemId) &&
+        incoming().createdAt == request.time &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow update: if isVerifiedUser() &&
+        isValidId(itemId) &&
+        isValidPortfolioItem(incoming(), itemId) &&
+        incoming().id == existing().id &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().updatedAt == request.time &&
+        isAdmin();
+      allow delete: if isVerifiedUser() && isValidId(itemId) && isAdmin();
     }
   }
 }

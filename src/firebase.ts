@@ -29,6 +29,8 @@ import type {
   CustomerProfile,
   EstimatorOption,
   EstimatorPricingConfig,
+  PortfolioCategory,
+  PortfolioItem,
   ProfileCategory,
   ToolId,
   UserQuoteRecord,
@@ -567,3 +569,94 @@ export async function loadWorkshopOrdersFromFirestore(): Promise<WorkshopOrder[]
     handleFirestoreError(error, OperationType.LIST, path);
   }
 }
+
+export async function loadPublicPortfolioFromFirestore(): Promise<PortfolioItem[] | null> {
+  try {
+    const snap = await getDocs(query(collection(db, 'portfolio_items'), limit(50)));
+    if (snap.empty) return null;
+    const items: PortfolioItem[] = snap.docs
+      .map((docSnap) => {
+        const d = docSnap.data() as Record<string, unknown>;
+        const rawFilter = d.filter;
+        const filter: PortfolioCategory =
+          rawFilter === 'kitchens' || rawFilter === 'windows' || rawFilter === 'facades'
+            ? rawFilter
+            : 'kitchens';
+        const image = typeof d.image === 'string' ? d.image : '';
+        const title = typeof d.title === 'string' ? d.title : '';
+        if (!title || !image) return null;
+        return {
+          id: String(d.id || docSnap.id),
+          filter,
+          title,
+          category: String(d.category || 'أعمال ماجدتال'),
+          formInterest: String(d.formInterest || d.category || title),
+          specs: String(d.specs || ''),
+          details: String(d.details || ''),
+          image,
+          alt: String(d.alt || title),
+          updatedAt: typeof d.updatedAtIso === 'string' ? d.updatedAtIso : undefined,
+        } as PortfolioItem;
+      })
+      .filter((x): x is PortfolioItem => x !== null);
+    items.sort(
+      (a, b) =>
+        new Date(b.updatedAt || 0).getTime() - new Date(a.updatedAt || 0).getTime()
+    );
+    return items.length > 0 ? items : null;
+  } catch {
+    return null;
+  }
+}
+
+export async function savePortfolioItemToFirestore(
+  item: PortfolioItem
+): Promise<void> {
+  if (!isFirebaseAdminUser()) return;
+  // Never store base64 image blobs in Firestore documents; sync URL/asset-backed items only.
+  if (item.image.startsWith('data:') || item.image.length > 1000) return;
+  const safeId = sanitizeId(item.id);
+  const path = `portfolio_items/${safeId}`;
+  const ref = doc(db, 'portfolio_items', safeId);
+  const fields = {
+    id: safeId,
+    filter: item.filter,
+    title: clampString(item.title, 140) || 'مشروع ماجدتال',
+    category: clampString(item.category, 80) || 'أعمال الورشة',
+    formInterest: clampString(item.formInterest || item.category, 120) || 'أعمال الورشة',
+    specs: clampString(item.specs || '', 200),
+    details: clampString(item.details || '', 600),
+    image: clampString(item.image, 1000),
+    alt: clampString(item.alt || item.title, 160) || 'مشروع ماجدتال',
+    updatedAtIso: clampString(item.updatedAt || new Date().toISOString(), 40),
+  };
+
+  try {
+    const existingSnap = await getDoc(ref);
+    if (existingSnap.exists()) {
+      await updateDoc(ref, { ...fields, updatedAt: serverTimestamp() });
+    } else {
+      await setDoc(ref, {
+        ...fields,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export async function deletePortfolioItemFromFirestore(
+  itemId: string
+): Promise<void> {
+  if (!isFirebaseAdminUser()) return;
+  const safeId = sanitizeId(itemId);
+  const path = `portfolio_items/${safeId}`;
+  try {
+    await deleteDoc(doc(db, 'portfolio_items', safeId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+

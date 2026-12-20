@@ -5,6 +5,7 @@ import {
   ClipboardList,
   ExternalLink,
   Globe,
+  Images,
   KeyRound,
   LayoutDashboard,
   Layers,
@@ -27,6 +28,7 @@ export type ActiveTab =
   | 'facebook'
   | 'meta'
   | 'orders'
+  | 'portfolio'
   | 'pricing'
   | 'security';
 
@@ -106,6 +108,11 @@ export const Sidebar: React.FC<SidebarProps> = ({
       label: 'أوامر الشغل والمتابعة',
       icon: <ClipboardList className="w-4 h-4 shrink-0" />,
       count: activeOrdersCount,
+    },
+    {
+      id: 'portfolio',
+      label: 'معرض الأعمال',
+      icon: <Images className="w-4 h-4 shrink-0" />,
     },
     {
       id: 'pricing',

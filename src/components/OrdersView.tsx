@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import {
   ExternalLink,
+  FileText,
   Pencil,
   Plus,
   Search,
@@ -18,6 +19,7 @@ import type {
   ToolId,
   WorkshopOrder,
 } from '../types.ts';
+import { OrderQuotePrintModal } from './OrderQuotePrintModal.tsx';
 
 interface OrdersViewProps {
   orders: WorkshopOrder[];
@@ -39,6 +41,7 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
   const [search, setSearch] = useState('');
   const [stageFilter, setStageFilter] = useState<'all' | OrderStage>('all');
   const [profileFilter, setProfileFilter] = useState<'all' | ProfileCategory>('all');
+  const [printingOrder, setPrintingOrder] = useState<WorkshopOrder | null>(null);
 
   const resolveOrderProfile = (order: WorkshopOrder): ProfileCategory =>
     order.profileType ||
@@ -308,6 +311,15 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
                         <div className="inline-flex items-center gap-1">
                           <button
                             type="button"
+                            onClick={() => setPrintingOrder(order)}
+                            title="عرض سعر / فاتورة PDF"
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-emerald-700 dark:text-emerald-300 bg-emerald-50 dark:bg-emerald-950/50 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 rounded-md transition-colors"
+                          >
+                            <FileText className="w-3.5 h-3.5" />
+                            <span>PDF</span>
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => onEditOrder(order)}
                             title="تعديل"
                             className="p-1.5 text-slate-500 dark:text-slate-400 hover:text-slate-900 dark:hover:text-white rounded-md"
@@ -332,6 +344,11 @@ export const OrdersView: React.FC<OrdersViewProps> = ({
           </div>
         )}
       </div>
+
+      <OrderQuotePrintModal
+        order={printingOrder}
+        onClose={() => setPrintingOrder(null)}
+      />
     </div>
   );
 };

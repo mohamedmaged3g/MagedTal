@@ -34,6 +34,9 @@ export const TopBar: React.FC<TopBarProps> = ({
   } else if (activeTab === 'orders') {
     sectionTitle = 'أوامر الشغل والمتابعة';
     detailTitle = 'جدول الإنتاج والمقاسات';
+  } else if (activeTab === 'portfolio') {
+    sectionTitle = 'معرض الأعمال';
+    detailTitle = 'إدارة صور ومشاريع الموقع الرئيسي';
   } else if (activeTab === 'pricing') {
     sectionTitle = 'أسعار المتر والحاسبة';
     detailTitle = 'تسعير أنواع الألومنيوم وUPVC والمطابخ';

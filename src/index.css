@@ -29,3 +29,37 @@
     scroll-behavior: auto !important;
   }
 }
+
+@media print {
+  @page {
+    size: A4 portrait;
+    margin: 12mm;
+  }
+
+  body.printing-quote-sheet * {
+    visibility: hidden;
+  }
+
+  body.printing-quote-sheet .magedtal-print-sheet,
+  body.printing-quote-sheet .magedtal-print-sheet * {
+    visibility: visible;
+  }
+
+  body.printing-quote-sheet .magedtal-print-sheet {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    max-width: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    box-shadow: none !important;
+    border: none !important;
+    background: #ffffff !important;
+    color: #0f172a !important;
+  }
+
+  body.printing-quote-sheet .no-print {
+    display: none !important;
+  }
+}
+

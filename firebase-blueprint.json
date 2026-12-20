@@ -256,6 +256,82 @@
         }
       },
       "required": ["settingId", "premiumIncreasePercent", "items", "updatedAt"]
+    },
+    "PortfolioItemDoc": {
+      "title": "PortfolioItemDoc",
+      "description": "Publicly readable, admin-managed workshop portfolio showcase project.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "filter": {
+          "type": "string",
+          "enum": ["kitchens", "windows", "facades"]
+        },
+        "title": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 140
+        },
+        "category": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "formInterest": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "specs": {
+          "type": "string",
+          "maxLength": 200
+        },
+        "details": {
+          "type": "string",
+          "maxLength": 600
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 1000
+        },
+        "alt": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 160
+        },
+        "updatedAtIso": {
+          "type": "string",
+          "maxLength": 40
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": [
+        "id",
+        "filter",
+        "title",
+        "category",
+        "formInterest",
+        "specs",
+        "details",
+        "image",
+        "alt",
+        "updatedAtIso",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -278,6 +354,10 @@
     "/workshop_settings/{settingId}": {
       "schema": { "$ref": "#/entities/WorkshopPricingDoc" },
       "description": "Publicly readable estimator meter pricing config (settingId == 'pricing'), writable strictly by verified admins."
+    },
+    "/portfolio_items/{itemId}": {
+      "schema": { "$ref": "#/entities/PortfolioItemDoc" },
+      "description": "Publicly readable workshop portfolio projects displayed on the main website, writable strictly by verified admins."
     }
   }
 }

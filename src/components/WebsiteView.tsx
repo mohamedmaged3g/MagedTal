@@ -25,6 +25,7 @@ import {
 import {
   ALUMINUM_PROFILE_SYSTEMS,
   DEFAULT_ESTIMATOR_PRICING,
+  DEFAULT_PORTFOLIO_ITEMS,
   FACEBOOK_PAGE_URL,
   UPVC_PROFILE_SYSTEMS,
 } from '../data/tools.ts';
@@ -32,6 +33,7 @@ import type {
   CustomerProfile,
   EstimatorPricingConfig,
   FacebookInquiry,
+  PortfolioItem,
   ProfileCategory,
   QuoteTrackingResult,
   ToolId,
@@ -43,6 +45,7 @@ interface WebsiteViewProps {
   theme: 'light' | 'dark';
   isAuthenticated: boolean;
   pricingConfig?: EstimatorPricingConfig;
+  portfolioItems?: PortfolioItem[];
   googleProfile?: CustomerProfile | null;
   googleAuthLoading?: boolean;
   googleAuthError?: string | null;
@@ -226,69 +229,6 @@ const PROFILE_COMPARISON = [
 
 type PortfolioFilter = 'all' | 'kitchens' | 'windows' | 'facades';
 
-interface PortfolioItem {
-  id: string;
-  filter: Exclude<PortfolioFilter, 'all'>;
-  title: string;
-  category: string;
-  formInterest: string;
-  specs: string;
-  details: string;
-  image: string;
-  alt: string;
-}
-
-const PORTFOLIO_ITEMS: PortfolioItem[] = [
-  {
-    id: 'p1',
-    filter: 'kitchens',
-    title: 'مطبخ كلادينج مودرن مع جزيرة وسطية',
-    category: 'مطابخ كلادينج',
-    formInterest: 'مطبخ كلادينج / ألوميتال',
-    specs: 'قطاعات ثقيلة · مفصلات هيدروليك · إضاءة مخفية',
-    details:
-      'تصميم حرف L مع جزيرة عملية، شاسيه ألومنيوم معالج للرطوبة، ومجاري أدراج سوفت كلوز تتحمل الأوزان الثقيلة.',
-    image: '/src/assets/images/hero_aluminum_kitchen_1794999241476.jpg',
-    alt: 'مطبخ ألومنيوم وكلادينج حديث من تنفيذ ورشة ماجدتال',
-  },
-  {
-    id: 'p2',
-    filter: 'facades',
-    title: 'واجهة بلكونة جرار دبل جلاس عازل',
-    category: 'جامبو وتانجو',
-    formInterest: 'تجهيز واجهة أو شقة كاملة',
-    specs: 'زجاج مزدوج 24 مم · عزل صوت وأتربة · كاوتش EPDM',
-    details:
-      'قطاع ثقيل بمسارات حركة سلسة وزجاج دبل جلاس عاكس معالج لعزل الضوضاء وأشعة الشمس في الواجهات المفتوحة.',
-    image: '/src/assets/images/modern_balcony_aluminum_door_1795000004618.jpg',
-    alt: 'باب وشباك بلكونة ألومنيوم جرار دبل جلاس أسود مط',
-  },
-  {
-    id: 'p3',
-    filter: 'windows',
-    title: 'شبابيك PS مفصلية وجرار تشطيب أنودايزد',
-    category: 'شبابيك ألومنيوم',
-    formInterest: 'شبابيك وأبواب ألومنيوم',
-    specs: 'زوايا تجميع 45 درجة · إكسسوارات أصلية · سلك بليسيه',
-    details:
-      'تجميع ميكانيكي محكم للزوايا مع فرشة عزل مزدوجة ومفصلات وسكاكات أصلية ومجرى سلك بليسيه مدمج.',
-    image: '/src/assets/images/aluminum_window_craft_1794999241439.jpg',
-    alt: 'تفاصيل زوايا وتجميع شبابيك ألومنيوم عازلة للصوت والحرارة',
-  },
-  {
-    id: 'p4',
-    filter: 'facades',
-    title: 'خط تقطيع وتخصيم رقمي داخل الورشة',
-    category: 'دقة التصنيع',
-    formInterest: 'تصميم مطبخ 3D ومقايسة',
-    specs: 'قوائم قص رقمية بالملليمتر · فحص جودة قبل التركيب',
-    details:
-      'مراجعة كل قطعة على قوائم التخصيم الآلية قبل خروجها للموقع لضمان سرعة التركيب ودقة المقاسات بدون تعديلات.',
-    image: '/src/assets/images/workshop_precision_fabrication_1794999242742.jpg',
-    alt: 'ورشة تصنيع وتجهيز قطاعات الألومنيوم والمطابخ',
-  },
-];
-
 const CUSTOMER_PILLARS = [
   {
     step: '01',
@@ -374,6 +314,7 @@ export const WebsiteView: React.FC<WebsiteViewProps> = ({
   theme,
   isAuthenticated,
   pricingConfig = DEFAULT_ESTIMATOR_PRICING,
+  portfolioItems = DEFAULT_PORTFOLIO_ITEMS,
   googleProfile = null,
   googleAuthLoading = false,
   googleAuthError = null,
@@ -491,10 +432,15 @@ export const WebsiteView: React.FC<WebsiteViewProps> = ({
   const estMinTotal = Math.round((clampedQty * activeUnitMinRate) / 100) * 100;
   const estMaxTotal = Math.round((clampedQty * activeUnitMaxRate) / 100) * 100;
 
+  const activePortfolioItems =
+    portfolioItems && portfolioItems.length > 0
+      ? portfolioItems
+      : DEFAULT_PORTFOLIO_ITEMS;
+
   const filteredPortfolio =
     portfolioFilter === 'all'
-      ? PORTFOLIO_ITEMS
-      : PORTFOLIO_ITEMS.filter((item) => item.filter === portfolioFilter);
+      ? activePortfolioItems
+      : activePortfolioItems.filter((item) => item.filter === portfolioFilter);
 
   const handleEstimatorCategoryChange = (nextId: string) => {
     setEstTypeId(nextId);
@@ -1173,9 +1119,21 @@ export const WebsiteView: React.FC<WebsiteViewProps> = ({
           <div className="max-w-[1280px] mx-auto px-4 sm:px-8">
             <div className="flex flex-wrap items-end justify-between gap-4 mb-8">
               <div>
-                <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100">
-                  نماذج من أعمالنا ومعايير التنفيذ
-                </h2>
+                <div className="flex flex-wrap items-center gap-3">
+                  <h2 className="text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-100">
+                    نماذج من أعمالنا ومعايير التنفيذ
+                  </h2>
+                  {isAuthenticated && (
+                    <button
+                      type="button"
+                      onClick={() => onEnterDashboard('portfolio')}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/50 border border-blue-200 dark:border-blue-800 hover:bg-blue-100 dark:hover:bg-blue-900/50 rounded-lg transition-colors whitespace-nowrap"
+                    >
+                      <ImagePlus className="w-3.5 h-3.5" />
+                      <span>إدارة معرض الأعمال</span>
+                    </button>
+                  )}
+                </div>
                 <p className="mt-2 text-sm text-slate-600 dark:text-slate-400 max-w-2xl">
                   اضغط على أي صورة للتكبير واستعراض تفاصيل الخامات والزجاج والإكسسوارات.
                 </p>

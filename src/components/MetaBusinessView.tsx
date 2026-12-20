@@ -3,6 +3,9 @@ import {
   AlertCircle,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
+  ClipboardPlus,
   ExternalLink,
   FileText,
   Globe,
@@ -23,6 +26,7 @@ import {
   META_BUSINESS_ID,
   META_BUSINESS_SUITE_URL,
 } from '../data/tools.ts';
+import type { FacebookPostComment } from '../types.ts';
 
 interface MetaPageProfile {
   id: string;
@@ -59,6 +63,11 @@ interface MetaBusinessViewProps {
   authToken?: string | null;
   unreadInquiriesCount: number;
   onOpenLocalInbox: () => void;
+  onConvertCommentToOrder?: (comment: {
+    authorName: string;
+    message: string;
+    postSummary: string;
+  }) => void;
 }
 
 interface MetaQuickCard {
@@ -130,6 +139,7 @@ export const MetaBusinessView: React.FC<MetaBusinessViewProps> = ({
   authToken,
   unreadInquiriesCount,
   onOpenLocalInbox,
+  onConvertCommentToOrder,
 }) => {
   const [data, setData] = useState<MetaOverviewResponse | null>(null);
   const [loading, setLoading] = useState(true);
@@ -140,6 +150,122 @@ export const MetaBusinessView: React.FC<MetaBusinessViewProps> = ({
     type: 'success' | 'error';
     text: string;
   } | null>(null);
+
+  // Post Comments state
+  const [openCommentsPostId, setOpenCommentsPostId] = useState<string | null>(null);
+  const [commentsByPost, setCommentsByPost] = useState<
+    Record<string, FacebookPostComment[]>
+  >({});
+  const [commentsLoadingPostId, setCommentsLoadingPostId] = useState<string | null>(
+    null
+  );
+  const [commentsErrorByPost, setCommentsErrorByPost] = useState<
+    Record<string, string | null>
+  >({});
+  const [replyDrafts, setReplyDrafts] = useState<Record<string, string>>({});
+  const [replyingCommentId, setReplyingCommentId] = useState<string | null>(null);
+  const [replyFeedbackByComment, setReplyFeedbackByComment] = useState<
+    Record<string, { type: 'success' | 'error'; text: string }>
+  >({});
+
+  const fetchPostComments = async (postId: string) => {
+    setCommentsLoadingPostId(postId);
+    setCommentsErrorByPost((prev) => ({ ...prev, [postId]: null }));
+    try {
+      const headers: Record<string, string> = {};
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      const res = await fetch(
+        `/api/facebook/posts/${encodeURIComponent(postId)}/comments`,
+        { headers }
+      );
+      const json = (await res.json()) as {
+        comments?: FacebookPostComment[];
+        error?: string;
+      };
+      if (!res.ok) {
+        setCommentsErrorByPost((prev) => ({
+          ...prev,
+          [postId]: json.error || 'تعذر جلب التعليقات حالياً.',
+        }));
+      } else {
+        setCommentsByPost((prev) => ({
+          ...prev,
+          [postId]: json.comments || [],
+        }));
+      }
+    } catch {
+      setCommentsErrorByPost((prev) => ({
+        ...prev,
+        [postId]: 'تعذر الاتصال بالخادم لجلب التعليقات.',
+      }));
+    } finally {
+      setCommentsLoadingPostId(null);
+    }
+  };
+
+  const handleTogglePostComments = (postId: string) => {
+    if (openCommentsPostId === postId) {
+      setOpenCommentsPostId(null);
+      return;
+    }
+    setOpenCommentsPostId(postId);
+    if (!commentsByPost[postId]) {
+      void fetchPostComments(postId);
+    }
+  };
+
+  const handleReplyToComment = async (comment: FacebookPostComment) => {
+    const draft = (replyDrafts[comment.id] || '').trim();
+    if (!draft) return;
+    setReplyingCommentId(comment.id);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (authToken) {
+        headers.Authorization = `Bearer ${authToken}`;
+      }
+      const res = await fetch(
+        `/api/facebook/comments/${encodeURIComponent(comment.id)}/reply`,
+        {
+          method: 'POST',
+          headers,
+          body: JSON.stringify({ message: draft }),
+        }
+      );
+      const json = (await res.json()) as { ok?: boolean; error?: string };
+      if (!res.ok || !json.ok) {
+        setReplyFeedbackByComment((prev) => ({
+          ...prev,
+          [comment.id]: {
+            type: 'error',
+            text: json.error || 'تعذر إرسال الرد على التعليق.',
+          },
+        }));
+      } else {
+        setReplyDrafts((prev) => ({ ...prev, [comment.id]: '' }));
+        setReplyFeedbackByComment((prev) => ({
+          ...prev,
+          [comment.id]: {
+            type: 'success',
+            text: 'تم إرسال الرد بنجاح على تعليق العميل في فيسبوك.',
+          },
+        }));
+      }
+    } catch {
+      setReplyFeedbackByComment((prev) => ({
+        ...prev,
+        [comment.id]: {
+          type: 'error',
+          text: 'تعذر الاتصال بالخادم لإرسال الرد.',
+        },
+      }));
+    } finally {
+      setReplyingCommentId(null);
+    }
+  };
 
   const loadMetaOverview = useCallback(async () => {
     setLoading(true);
@@ -530,73 +656,226 @@ export const MetaBusinessView: React.FC<MetaBusinessViewProps> = ({
               ))}
             </div>
           ) : data?.posts && data.posts.length > 0 ? (
-            <div className="space-y-3 max-h-[460px] overflow-y-auto pl-1">
-              {data.posts.map((post) => (
-                <article
-                  key={post.id}
-                  className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex gap-3"
-                >
-                  {post.fullPicture && (
-                    <img
-                      src={post.fullPicture}
-                      alt="صورة المنشور"
-                      className="w-16 h-16 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
-                    />
-                  )}
-                  <div className="flex-1 min-w-0 space-y-2">
-                    <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed line-clamp-3 whitespace-pre-line">
-                      {post.message || 'منشور بدون نص'}
-                    </p>
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
-                      {post.likesCount !== null ||
-                      post.commentsCount !== null ||
-                      post.sharesCount !== null ? (
-                        <div className="flex items-center gap-3 font-mono tabular-nums">
-                          {post.likesCount !== null && (
-                            <span className="inline-flex items-center gap-1">
-                              <Heart className="w-3 h-3" />
-                              {post.likesCount}
-                            </span>
-                          )}
-                          {post.commentsCount !== null && (
-                            <span className="inline-flex items-center gap-1">
-                              <MessageCircle className="w-3 h-3" />
-                              {post.commentsCount}
-                            </span>
-                          )}
-                          {post.sharesCount !== null && (
-                            <span className="inline-flex items-center gap-1">
-                              <Share2 className="w-3 h-3" />
-                              {post.sharesCount}
-                            </span>
-                          )}
-                        </div>
-                      ) : (
-                        <span className="text-slate-400 dark:text-slate-500">
-                          منشور صفحة فيسبوك
-                        </span>
-                      )}
+            <div className="space-y-3 max-h-[560px] overflow-y-auto pl-1">
+              {data.posts.map((post) => {
+                const isCommentsOpen = openCommentsPostId === post.id;
+                const postComments = commentsByPost[post.id] || [];
+                const postCommentsError = commentsErrorByPost[post.id];
+                const isCommentsLoading = commentsLoadingPostId === post.id;
 
-                      <div className="flex items-center gap-2">
-                        {post.createdTime && (
-                          <span>{formatArabicDate(post.createdTime)}</span>
-                        )}
-                        {post.permalinkUrl && (
-                          <a
-                            href={post.permalinkUrl}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="inline-flex items-center gap-1 text-blue-700 dark:text-blue-400 hover:underline font-medium"
-                          >
-                            <span>فتح</span>
-                            <ExternalLink className="w-3 h-3" />
-                          </a>
-                        )}
+                return (
+                  <article
+                    key={post.id}
+                    className="p-3.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 space-y-3"
+                  >
+                    <div className="flex gap-3">
+                      {post.fullPicture && (
+                        <img
+                          src={post.fullPicture}
+                          alt="صورة المنشور"
+                          className="w-16 h-16 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                        />
+                      )}
+                      <div className="flex-1 min-w-0 space-y-2">
+                        <p className="text-xs text-slate-800 dark:text-slate-200 leading-relaxed line-clamp-3 whitespace-pre-line">
+                          {post.message || 'منشور بدون نص'}
+                        </p>
+                        <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-500 dark:text-slate-400">
+                          {post.likesCount !== null ||
+                          post.commentsCount !== null ||
+                          post.sharesCount !== null ? (
+                            <div className="flex items-center gap-3 font-mono tabular-nums">
+                              {post.likesCount !== null && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Heart className="w-3 h-3" />
+                                  {post.likesCount}
+                                </span>
+                              )}
+                              {post.commentsCount !== null && (
+                                <span className="inline-flex items-center gap-1">
+                                  <MessageCircle className="w-3 h-3" />
+                                  {post.commentsCount}
+                                </span>
+                              )}
+                              {post.sharesCount !== null && (
+                                <span className="inline-flex items-center gap-1">
+                                  <Share2 className="w-3 h-3" />
+                                  {post.sharesCount}
+                                </span>
+                              )}
+                            </div>
+                          ) : (
+                            <span className="text-slate-400 dark:text-slate-500">
+                              منشور صفحة فيسبوك
+                            </span>
+                          )}
+
+                          <div className="flex flex-wrap items-center gap-2">
+                            {post.createdTime && (
+                              <span>{formatArabicDate(post.createdTime)}</span>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleTogglePostComments(post.id)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-blue-700 dark:text-blue-300 bg-blue-50 dark:bg-blue-950/60 hover:bg-blue-100 dark:hover:bg-blue-900/60 rounded-md transition-colors"
+                            >
+                              <MessageCircle className="w-3 h-3" />
+                              <span>التعليقات والرد</span>
+                              {isCommentsOpen ? (
+                                <ChevronUp className="w-3 h-3" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3" />
+                              )}
+                            </button>
+                            {post.permalinkUrl && (
+                              <a
+                                href={post.permalinkUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-400 hover:underline font-medium"
+                              >
+                                <span>فتح</span>
+                                <ExternalLink className="w-3 h-3" />
+                              </a>
+                            )}
+                          </div>
+                        </div>
                       </div>
                     </div>
-                  </div>
-                </article>
-              ))}
+
+                    {/* Expandable Comments Manager Drawer */}
+                    {isCommentsOpen && (
+                      <div className="pt-3 border-t border-slate-200 dark:border-slate-800 space-y-2.5">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[11px] font-bold text-slate-700 dark:text-slate-300">
+                            تعليقات العملاء على هذا المنشور
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void fetchPostComments(post.id)}
+                            disabled={isCommentsLoading}
+                            className="inline-flex items-center gap-1 text-[11px] text-blue-700 dark:text-blue-400 hover:underline"
+                          >
+                            <RefreshCw
+                              className={`w-3 h-3 ${isCommentsLoading ? 'animate-spin' : ''}`}
+                            />
+                            <span>تحديث التعليقات</span>
+                          </button>
+                        </div>
+
+                        {postCommentsError && (
+                          <div className="p-2.5 rounded-lg bg-amber-50 dark:bg-amber-950/40 border border-amber-200 dark:border-amber-900 text-[11px] text-amber-900 dark:text-amber-200 leading-relaxed">
+                            {postCommentsError}
+                          </div>
+                        )}
+
+                        {isCommentsLoading ? (
+                          <div className="h-14 rounded-lg bg-slate-200/70 dark:bg-slate-800 animate-pulse" />
+                        ) : postComments.length > 0 ? (
+                          <div className="space-y-2.5">
+                            {postComments.map((comment) => {
+                              const feedback = replyFeedbackByComment[comment.id];
+                              return (
+                                <div
+                                  key={comment.id}
+                                  className="p-3 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 space-y-2"
+                                >
+                                  <div className="flex flex-wrap items-start justify-between gap-2">
+                                    <div>
+                                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                                        {comment.authorName}
+                                      </p>
+                                      {comment.createdTime && (
+                                        <p className="text-[10px] text-slate-400 dark:text-slate-500">
+                                          {formatArabicDate(comment.createdTime)}
+                                        </p>
+                                      )}
+                                    </div>
+
+                                    {onConvertCommentToOrder && (
+                                      <button
+                                        type="button"
+                                        onClick={() =>
+                                          onConvertCommentToOrder({
+                                            authorName: comment.authorName,
+                                            message: comment.message,
+                                            postSummary: post.message.slice(0, 80),
+                                          })
+                                        }
+                                        className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-semibold text-emerald-800 dark:text-emerald-200 bg-emerald-50 dark:bg-emerald-950/50 border border-emerald-200 dark:border-emerald-900 hover:bg-emerald-100 dark:hover:bg-emerald-900/60 rounded-md transition-colors"
+                                      >
+                                        <ClipboardPlus className="w-3 h-3" />
+                                        <span>تحويل لأمر شغل</span>
+                                      </button>
+                                    )}
+                                  </div>
+
+                                  <p className="text-xs text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
+                                    {comment.message || '(تعليق بدون نص)'}
+                                  </p>
+
+                                  <div className="flex items-center gap-1.5 pt-1">
+                                    <input
+                                      type="text"
+                                      value={replyDrafts[comment.id] || ''}
+                                      onChange={(e) =>
+                                        setReplyDrafts((prev) => ({
+                                          ...prev,
+                                          [comment.id]: e.target.value,
+                                        }))
+                                      }
+                                      onKeyDown={(e) => {
+                                        if (e.key === 'Enter') {
+                                          e.preventDefault();
+                                          void handleReplyToComment(comment);
+                                        }
+                                      }}
+                                      placeholder="اكتب ردك على هذا التعليق..."
+                                      className="flex-1 px-2.5 py-1.5 text-xs bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-700 rounded-md text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-blue-600"
+                                    />
+                                    <button
+                                      type="button"
+                                      onClick={() => void handleReplyToComment(comment)}
+                                      disabled={
+                                        replyingCommentId === comment.id ||
+                                        !(replyDrafts[comment.id] || '').trim()
+                                      }
+                                      className="inline-flex items-center gap-1 px-3 py-1.5 text-xs font-semibold text-white bg-blue-700 hover:bg-blue-800 dark:bg-blue-600 dark:hover:bg-blue-500 disabled:opacity-50 rounded-md transition-colors shrink-0"
+                                    >
+                                      <Send className="w-3 h-3" />
+                                      <span>
+                                        {replyingCommentId === comment.id
+                                          ? 'إرسال...'
+                                          : 'رد'}
+                                      </span>
+                                    </button>
+                                  </div>
+
+                                  {feedback && (
+                                    <p
+                                      className={`text-[11px] ${
+                                        feedback.type === 'success'
+                                          ? 'text-emerald-700 dark:text-emerald-300'
+                                          : 'text-red-600 dark:text-red-400'
+                                      }`}
+                                    >
+                                      {feedback.text}
+                                    </p>
+                                  )}
+                                </div>
+                              );
+                            })}
+                          </div>
+                        ) : !postCommentsError ? (
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 py-2">
+                            لا توجد تعليقات على هذا المنشور حتى الآن.
+                          </p>
+                        ) : null}
+                      </div>
+                    )}
+                  </article>
+                );
+              })}
             </div>
           ) : !data?.postsError ? (
             <div className="py-10 text-center text-xs text-slate-500 dark:text-slate-400 border border-dashed border-slate-200 dark:border-slate-800 rounded-lg">

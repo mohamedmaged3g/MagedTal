@@ -7,6 +7,7 @@ import { MetaBusinessView } from './components/MetaBusinessView.tsx';
 import { OrderModal } from './components/OrderModal.tsx';
 import { OrdersView } from './components/OrdersView.tsx';
 import { OverviewView } from './components/OverviewView.tsx';
+import { PortfolioManagerView } from './components/PortfolioManagerView.tsx';
 import { PricingSettingsView } from './components/PricingSettingsView.tsx';
 import { OfflineIndicator } from './components/PWAInstallButton.tsx';
 import { SecuritySettingsView } from './components/SecuritySettingsView.tsx';
@@ -14,14 +15,21 @@ import { Sidebar, type ActiveTab } from './components/Sidebar.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { WebsiteView } from './components/WebsiteView.tsx';
 import { WorkspaceView } from './components/WorkspaceView.tsx';
-import { DEFAULT_ESTIMATOR_PRICING, ORDER_STAGES } from './data/tools.ts';
+import {
+  DEFAULT_ESTIMATOR_PRICING,
+  DEFAULT_PORTFOLIO_ITEMS,
+  ORDER_STAGES,
+} from './data/tools.ts';
 import {
   BOOTSTRAPPED_ADMIN_EMAIL,
   auth,
+  deletePortfolioItemFromFirestore,
   deleteWorkshopOrderFromFirestore,
   isFirebaseAdminUser,
+  loadPublicPortfolioFromFirestore,
   loadPublicPricingFromFirestore,
   loadWorkshopOrdersFromFirestore,
+  savePortfolioItemToFirestore,
   savePricingToFirestore,
   saveUserQuoteRecord,
   saveWorkshopOrderToFirestore,
@@ -40,6 +48,8 @@ import type {
   FacebookSyncErrorInfo,
   OrderSource,
   OrderStage,
+  PortfolioCategory,
+  PortfolioItem,
   ProfileCategory,
   ToolId,
   UserQuoteRecord,
@@ -89,6 +99,9 @@ export default function App() {
   const [fbStatus, setFbStatus] = useState<FacebookStatusResponse | null>(null);
   const [pricingConfig, setPricingConfig] = useState<EstimatorPricingConfig>(
     DEFAULT_ESTIMATOR_PRICING
+  );
+  const [portfolioItems, setPortfolioItems] = useState<PortfolioItem[]>(
+    DEFAULT_PORTFOLIO_ITEMS
   );
 
   // Firebase Google Customer Auth State
@@ -229,13 +242,16 @@ export default function App() {
 
     (async () => {
       try {
-        const [sessionRes, pricingRes, firestorePricing] = await Promise.all([
-          fetch('/api/auth/session', {
-            headers: getAuthHeaders(false),
-          }),
-          fetch('/api/pricing'),
-          loadPublicPricingFromFirestore(),
-        ]);
+        const [sessionRes, pricingRes, firestorePricing, portfolioRes, firestorePortfolio] =
+          await Promise.all([
+            fetch('/api/auth/session', {
+              headers: getAuthHeaders(false),
+            }),
+            fetch('/api/pricing'),
+            loadPublicPricingFromFirestore(),
+            fetch('/api/portfolio'),
+            loadPublicPortfolioFromFirestore(),
+          ]);
 
         let serverPricing: EstimatorPricingConfig | null = null;
         if (pricingRes.ok && !cancelled) {
@@ -252,6 +268,31 @@ export default function App() {
             setPricingConfig(firestorePricing);
           } else if (serverPricing) {
             setPricingConfig(serverPricing);
+          }
+        }
+
+        let serverPortfolio: PortfolioItem[] | null = null;
+        if (portfolioRes.ok && !cancelled) {
+          const portfolioData = (await portfolioRes.json()) as {
+            items?: PortfolioItem[];
+          };
+          if (Array.isArray(portfolioData.items) && portfolioData.items.length > 0) {
+            serverPortfolio = portfolioData.items;
+          }
+        }
+
+        if (!cancelled) {
+          if (serverPortfolio && firestorePortfolio) {
+            const mergedMap = new Map<string, PortfolioItem>();
+            for (const item of serverPortfolio) mergedMap.set(item.id, item);
+            for (const item of firestorePortfolio) {
+              if (!mergedMap.has(item.id)) mergedMap.set(item.id, item);
+            }
+            setPortfolioItems(Array.from(mergedMap.values()));
+          } else if (serverPortfolio) {
+            setPortfolioItems(serverPortfolio);
+          } else if (firestorePortfolio) {
+            setPortfolioItems(firestorePortfolio);
           }
         }
 
@@ -989,6 +1030,96 @@ export default function App() {
     handleReturnToWebsite();
   };
 
+  const handleSavePortfolioItem = async (payload: {
+    id?: string;
+    filter: PortfolioCategory;
+    title: string;
+    category: string;
+    formInterest: string;
+    specs: string;
+    details: string;
+    image: string;
+  }) => {
+    const url = payload.id
+      ? `/api/portfolio/${encodeURIComponent(payload.id)}`
+      : '/api/portfolio';
+    const method = payload.id ? 'PUT' : 'POST';
+    const res = await fetch(url, {
+      method,
+      headers: getAuthHeaders(true),
+      body: JSON.stringify(payload),
+    });
+    const data = (await res.json()) as {
+      item?: PortfolioItem;
+      items?: PortfolioItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.items) {
+      throw new Error(data.error || 'تعذر حفظ مشروع المعرض');
+    }
+    setPortfolioItems(data.items);
+    if (data.item && isFirebaseAdminUser()) {
+      void savePortfolioItemToFirestore(data.item).catch(() => {});
+    }
+  };
+
+  const handleDeletePortfolioItem = async (id: string) => {
+    const res = await fetch(`/api/portfolio/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+      headers: getAuthHeaders(false),
+    });
+    const data = (await res.json()) as {
+      items?: PortfolioItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.items) {
+      throw new Error(data.error || 'تعذر حذف المشروع');
+    }
+    setPortfolioItems(data.items);
+    if (isFirebaseAdminUser()) {
+      void deletePortfolioItemFromFirestore(id).catch(() => {});
+    }
+  };
+
+  const handleResetPortfolioDefaults = async () => {
+    const res = await fetch('/api/portfolio/reset', {
+      method: 'POST',
+      headers: getAuthHeaders(false),
+    });
+    const data = (await res.json()) as {
+      items?: PortfolioItem[];
+      error?: string;
+    };
+    if (!res.ok || !data.items) {
+      throw new Error(data.error || 'تعذر استعادة المعرض الافتراضي');
+    }
+    setPortfolioItems(data.items);
+  };
+
+  const handleConvertCommentToOrder = (comment: {
+    authorName: string;
+    message: string;
+    postSummary: string;
+  }) => {
+    const inferredProfile: ProfileCategory = /upvc|يو\s*بي\s*في\s*سي/i.test(
+      `${comment.message} ${comment.postSummary}`
+    )
+      ? 'upvc'
+      : 'aluminum';
+    setEditingOrder(null);
+    setOrderPrefill({
+      clientName: comment.authorName || 'عميل فيسبوك',
+      clientPhone: '',
+      source: 'facebook',
+      profileType: inferredProfile,
+      projectType: 'طلب من تعليق فيسبوك',
+      dimensionsNote: comment.postSummary
+        ? `تعليق على منشور (${comment.postSummary}):\n${comment.message}`
+        : comment.message,
+    });
+    setOrderModalOpen(true);
+  };
+
   const unreadInquiriesCount = inquiries.filter((i) => i.status === 'new').length;
   const activeOrdersCount = orders.filter((o) => o.stage !== 'delivery').length;
 
@@ -999,6 +1130,7 @@ export default function App() {
           theme={theme}
           isAuthenticated={Boolean(authStatus?.authenticated)}
           pricingConfig={pricingConfig}
+          portfolioItems={portfolioItems}
           googleProfile={googleProfile}
           googleAuthLoading={googleAuthLoading}
           googleAuthError={googleAuthError}
@@ -1128,6 +1260,7 @@ export default function App() {
                   authToken={authToken}
                   unreadInquiriesCount={unreadInquiriesCount}
                   onOpenLocalInbox={() => setActiveTab('facebook')}
+                  onConvertCommentToOrder={handleConvertCommentToOrder}
                 />
               )}
 
@@ -1139,6 +1272,15 @@ export default function App() {
                   onUpdateStage={handleUpdateOrderStage}
                   onDeleteOrder={handleDeleteOrder}
                   onOpenTool={handleOpenTool}
+                />
+              )}
+
+              {activeTab === 'portfolio' && (
+                <PortfolioManagerView
+                  items={portfolioItems}
+                  onSaveItem={handleSavePortfolioItem}
+                  onDeleteItem={handleDeletePortfolioItem}
+                  onResetDefaults={handleResetPortfolioDefaults}
                 />
               )}
 
